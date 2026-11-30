@@ -6,6 +6,9 @@
  *   VIDEO_VISUALS=imagine — one Grok Imagine 9:16 clip per scene (see ./imagine.ts).
  * - Composition: ffmpeg with a slow Ken Burns zoom per scene, concatenated with audio.
  * Exact per-scene timings come from the measured audio, so captions sync precisely.
+ * - Captions: WebVTT (Japanese with furigana). When characters speak on camera, each clip's audio is
+ *   transcribed and compared with its caption; a clip that still doesn't match after regenerating
+ *   gets a TTS voice-over instead, so what learners hear is always what the captions say.
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -18,7 +21,8 @@ import type { AIProvider } from "../src/lib/ai/types";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cachedSpeak } from "../src/lib/ai/tts-cache";
 import { TARGET_INFO, collapse, displayText, type TargetLang } from "../src/lib/lang";
-import { generateCleanClip, imagineEnabled, imagineVoice, planShots, speakingSeconds } from "./imagine";
+import { generateCleanClip, imagineEnabled, imagineVoice, planShots, speakingSeconds, type CleanClip, type SpeechCheck } from "./imagine";
+import { buildVtt, captionMatch, captionMatchMin } from "../src/lib/content/captions";
 
 const run = promisify(execFile);
 const W = 1080;
@@ -116,14 +120,41 @@ async function narrate(ai: AIProvider, scene: { text: string; reading?: string }
   return f;
 }
 
-function vttTime(s: number) {
-  const ms = Math.round(s * 1000);
-  const h = Math.floor(ms / 3600000);
-  const m = Math.floor((ms % 3600000) / 60000);
-  const sec = Math.floor((ms % 60000) / 1000);
-  const r = ms % 1000;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}.${String(r).padStart(3, "0")}`;
+/** Transcribe a clip's audio and score it against the caption line (null when no transcriber). */
+async function checkSpeech(ai: AIProvider, file: string, scene: { text: string; reading?: string }, lang: TargetLang): Promise<SpeechCheck> {
+  if (ai.name === "offline" || !(await hasAudio(file))) return { ok: null };
+  const mp3 = `${file}.speech.mp3`;
+  await run("ffmpeg", ["-y", "-loglevel", "error", "-i", file, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", mp3]);
+  try {
+    const heard = await ai.transcribe(new File([await readFile(mp3)], "clip.mp3", { type: "audio/mpeg" }), lang);
+    if (heard === null) return { ok: null };
+    const score = captionMatch(scene, heard, lang);
+    return { ok: score >= captionMatchMin(), score, heard };
+  } finally {
+    await rm(mp3, { force: true });
+  }
 }
+
+/** Per-scene caption quality, stored with the video's media metadata. */
+export interface CaptionQa {
+  scene: number;
+  /** spoken-vs-caption similarity (on-camera speech only) */
+  speechScore?: number;
+  heard?: string;
+  /** the clip's own speech didn't match, so the line was re-voiced with TTS */
+  revoiced?: boolean;
+  /** burned-in text the app's caption box may not cover */
+  overlay?: { where?: string; text?: string };
+  attempts?: number;
+}
+
+const qaFor = (scene: number, c: CleanClip, revoiced = false): CaptionQa => ({
+  scene,
+  ...(c.speech.score !== undefined ? { speechScore: c.speech.score, heard: c.speech.heard } : {}),
+  ...(revoiced ? { revoiced } : {}),
+  ...(c.overlay.overlay ? { overlay: { where: c.overlay.where, text: c.overlay.text } } : {}),
+  attempts: c.attempts,
+});
 
 export interface RenderResult {
   video: Buffer;
@@ -133,6 +164,7 @@ export interface RenderResult {
   durationMs: number;
   narration: "openai" | "espeak-ng" | "imagine";
   visuals: "imagine" | "cards";
+  captions: CaptionQa[];
 }
 
 export async function renderVideo(ai: AIProvider, title: string, body: VideoBody, onProgress?: (p: number) => Promise<void>, db?: SupabaseClient, lang: TargetLang = "es", genre?: string): Promise<RenderResult> {
@@ -148,6 +180,7 @@ export async function renderVideo(ai: AIProvider, title: string, body: VideoBody
     const imagine = imagineEnabled();
     const speaking = imagineVoice();
     let posterSource = "";
+    const captions: CaptionQa[] = [];
 
     if (speaking) {
       // Characters speak the lines on camera: Grok Imagine's own lip-synced audio, no voice-over.
@@ -157,23 +190,35 @@ export async function renderVideo(ai: AIProvider, title: string, body: VideoBody
       const prompts = await planShots(title, body.scenes.map((sc, i) => ({ line: lines[i], translation: sc.translation, emoji: sc.emoji })), { speaking: true, language: lang, genre });
       await onProgress?.(15);
       let finished = 0;
-      const raw = await Promise.all(
+      const results = await Promise.all(
         prompts.map(async (prompt, i) => {
           const f = path.join(dir, `g${i}.mp4`);
-          await generateCleanClip(prompt, speakingSeconds(lines[i], lang), f);
+          const scene = body.scenes[i];
+          const r = await generateCleanClip(prompt, speakingSeconds(lines[i], lang), f, { line: scene, language: lang, verifySpeech: (file) => checkSpeech(ai, file, scene, lang) });
           await onProgress?.(15 + Math.round((++finished / n) * 70));
-          return f;
+          return { f, r };
         }),
       );
+      const raw = results.map((x) => x.f);
       for (let i = 0; i < n; i++) {
         const clip = path.join(dir, `c${i}.mp4`);
         const dur = await probeDuration(raw[i]);
-        if (await hasAudio(raw[i])) {
+        const { r } = results[i];
+        if (r.speech.ok === false) {
+          // The character said something other than the caption, even after regenerating: keep
+          // the picture, replace the speech with TTS of the exact caption line.
+          console.warn(`[render] scene ${i + 1}: speech still doesn't match its caption (score ${r.speech.score}); re-voicing with TTS`);
+          const audio = await narrate(ai, body.scenes[i], lang, path.join(dir, `a${i}`), db);
+          await voiceOver(raw[i], audio, Math.max(dur, (await probeDuration(audio)) + PAD), clip, false);
+          captions.push(qaFor(i, r, true));
+        } else if (await hasAudio(raw[i])) {
+          captions.push(qaFor(i, r));
           await run("ffmpeg", ["-y", "-loglevel", "error", "-i", raw[i], "-filter_complex", `[0:v]${FIT}[v];[0:a]aresample=44100[a]`, "-map", "[v]", "-map", "[a]", "-t", dur.toFixed(3), ...ENC, clip]);
         } else {
           // Rare: a clip without sound. Voice that line with TTS so the scene isn't silent.
           const audio = await narrate(ai, body.scenes[i], lang, path.join(dir, `a${i}`), db);
           await voiceOver(raw[i], audio, Math.max(dur, (await probeDuration(audio)) + PAD), clip, false);
+          captions.push(qaFor(i, r, true));
         }
         const len = await probeDuration(clip);
         timings.push({ start: Math.round(t * 1000), end: Math.round((t + Math.max(0.5, len - 0.2)) * 1000) });
@@ -207,7 +252,9 @@ export async function renderVideo(ai: AIProvider, title: string, body: VideoBody
       const raw = await Promise.all(
         prompts.map(async (prompt, i) => {
           const f = path.join(dir, `g${i}.mp4`);
-          await generateCleanClip(prompt, sceneDurs[i], f);
+          // TTS voice-over: the audio is the caption line by construction, so only check the picture.
+          const r = await generateCleanClip(prompt, sceneDurs[i], f, { line: body.scenes[i], language: lang });
+          captions[i] = qaFor(i, r);
           await onProgress?.(25 + Math.round((++finished / n) * 55));
           return f;
         }),
@@ -257,9 +304,7 @@ export async function renderVideo(ai: AIProvider, title: string, body: VideoBody
     const posterPath = path.join(dir, "poster.jpg");
     await run("ffmpeg", ["-y", "-loglevel", "error", "-i", posterSource, "-vf", "scale=540:960", "-q:v", "4", posterPath]);
 
-    const vtt =
-      "WEBVTT\n\n" +
-      body.scenes.map((s, i) => `${i + 1}\n${vttTime(timings[i].start / 1000)} --> ${vttTime(timings[i].end / 1000)}\n${displayText(s.text)}\n`).join("\n");
+    const vtt = buildVtt(body.scenes, timings, lang);
 
     return {
       video: await readFile(out),
@@ -269,6 +314,7 @@ export async function renderVideo(ai: AIProvider, title: string, body: VideoBody
       durationMs: Math.round((await probeDuration(out)) * 1000),
       narration,
       visuals: imagine ? "imagine" : "cards",
+      captions,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });

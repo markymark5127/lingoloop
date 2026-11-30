@@ -167,6 +167,10 @@ export default function Settings() {
             ))}
           </div>
           <p className="mt-1 text-xs text-muted">{t("Shown above each Japanese word in videos, stories, games and chats. Auto fades it as you level up: romaji at A1, kana over kanji at A2–B1, none from B2. Saved on this device.")}</p>
+          {/* Attribution required by the Kanjium license (CC BY-SA 4.0); kept in its original English. */}
+          <p className="mt-3 text-[11px] leading-snug text-muted/80">
+            Pitch accent data: <a href="https://github.com/mifunetoshiro/kanjium" className="underline" target="_blank" rel="noreferrer">Kanjium</a> (CC BY-SA 4.0). The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications to EDICT, KANJIDIC or KRADFILE were provided by Uros O. through his free database.
+          </p>
         </Card>
       )}
       <Card className="flex items-center justify-between">

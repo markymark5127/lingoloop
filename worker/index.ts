@@ -10,7 +10,9 @@ import { StoryScript, VideoBody, VideoScript, checkTargetText } from "../src/lib
 import { generationContext, linkContentVocabulary } from "../src/lib/learning/service";
 import { closeBrowser, renderVideo } from "./render";
 import { assertImagineConfigured, imagineEnabled, imagineVoice } from "./imagine";
-import { toTarget } from "../src/lib/lang";
+import { toTarget, type TargetLang } from "../src/lib/lang";
+import { annotatePitch } from "../src/lib/pitch/db";
+import { captionProblems } from "../src/lib/content/captions";
 
 loadEnv({ path: ".env.local" });
 
@@ -41,12 +43,28 @@ async function upload(path: string, data: Buffer | string, contentType: string) 
   return db.storage.from("media").getPublicUrl(path).data.publicUrl;
 }
 
+/**
+ * Japanese captions need furigana and pitch accent: annotate every scene with per-word accents from
+ * the pitch dictionary, then refuse to render if the caption data is incomplete (the job fails and
+ * is retried, rather than shipping a video with broken captions).
+ */
+async function prepareCaptions(body: VideoBody, lang: TargetLang) {
+  if (lang !== "ja") return { body, pitchCoverage: null as number | null };
+  const { pitch, coverage } = await annotatePitch(db, body.scenes);
+  const annotated = { ...body, scenes: body.scenes.map((s, i) => ({ ...s, pitch: pitch[i] })) };
+  const problems = captionProblems(annotated.scenes, lang);
+  if (problems.length) throw new Error(`Japanese captions incomplete: ${problems.join("; ")}`);
+  if (coverage === 0) console.warn("[worker] no pitch accents found — has `npm run pitch:import` been run?");
+  return { body: annotated, pitchCoverage: coverage };
+}
+
 /** Render an existing video content item and store its media. */
 async function renderContent(jobId: string, contentId: string) {
   const { data: item, error } = await db.from("content_items").select("id, title, body, language, genre").eq("id", contentId).single();
   if (error || !item) throw new Error(`content ${contentId} not found`);
-  const body = VideoBody.parse(item.body);
-  const result = await renderVideo(ai, item.title, body, (p) => setJob(jobId, { progress: p }), db, toTarget(item.language), item.genre);
+  const lang = toTarget(item.language);
+  const { body, pitchCoverage } = await prepareCaptions(VideoBody.parse(item.body), lang);
+  const result = await renderVideo(ai, item.title, body, (p) => setJob(jobId, { progress: p }), db, lang, item.genre);
   const base = `videos/${contentId}`;
   const [videoUrl, posterUrl, vttUrl] = await Promise.all([
     upload(`${base}/video.mp4`, result.video, "video/mp4"),
@@ -57,7 +75,7 @@ async function renderContent(jobId: string, contentId: string) {
   const { error: mErr } = await db.from("media_assets").insert([
     { content_id: contentId, kind: "video", storage_path: `${base}/video.mp4`, public_url: videoUrl, mime_type: "video/mp4", duration_ms: result.durationMs, meta: { narration: result.narration, visuals: result.visuals } },
     { content_id: contentId, kind: "poster", storage_path: `${base}/poster.jpg`, public_url: posterUrl, mime_type: "image/jpeg", meta: {} },
-    { content_id: contentId, kind: "subtitles", storage_path: `${base}/captions.vtt`, public_url: vttUrl, mime_type: "text/vtt", meta: {} },
+    { content_id: contentId, kind: "subtitles", storage_path: `${base}/captions.vtt`, public_url: vttUrl, mime_type: "text/vtt", meta: { language: lang, furigana: lang === "ja", pitchCoverage, qa: result.captions } },
   ]);
   if (mErr) throw new Error(mErr.message);
   await db.from("content_items").update({ status: "ready", body: { ...body, timings: result.timings } }).eq("id", contentId);

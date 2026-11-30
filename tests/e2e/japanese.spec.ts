@@ -105,6 +105,31 @@ test("Japanese videos are rendered with Japanese captions", async () => {
   await expect(page.getByTestId("caption").first().locator("rt").first()).toBeAttached();
 });
 
+test("pitch accent: tapped words show their contour, captions can show pitch marks", async () => {
+  // Needs the pitch dictionary (`npm run pitch:import`, part of `npm run db:reset`).
+  const stories = await (await page.request.get("/api/content?kind=story")).json();
+  await page.goto(`/stories/${stories.items.find((s: { title: string }) => s.title === "カフェのなぞ").id}`);
+  await page.getByRole("button", { name: /^手紙/ }).first().click();
+  const pop = page.getByRole("dialog", { name: /手紙/ });
+  await expect(pop.getByTestId("word-pitch")).toContainText("heiban"); // て が み — flat
+  await expect(pop.getByTestId("word-pitch").locator("svg")).toHaveAttribute("aria-label", "LHHH");
+
+  const lookup = await (await page.request.get(`/api/vocabulary/lookup?w=${encodeURIComponent("手紙")}&s=`)).json();
+  expect(lookup.pitch).toEqual({ reading: "てがみ", accents: [0] });
+
+  // Rendered Japanese videos carry per-word pitch from the dictionary.
+  const videos: { id: string; media: { kind: string }[]; body: { scenes: { pitch?: (number | null)[] }[] } }[] = (await (await page.request.get("/api/content?kind=video")).json()).items;
+  const v = videos.find((x) => x.media.some((m) => m.kind === "video") && x.body.scenes.some((s) => s.pitch?.some((a) => a !== null)));
+  expect(v, "a rendered Japanese video with pitch annotations").toBeTruthy();
+  await page.goto(`/videos?start=${v!.id}`);
+  const toggle = page.getByRole("button", { name: "Show pitch accent" }).first();
+  await toggle.click();
+  const caption = page.getByTestId("caption").first();
+  await expect(caption).toBeVisible({ timeout: 20_000 });
+  await expect(caption.locator('rt [aria-label*="↑"]').first()).toBeAttached();
+  await page.getByRole("button", { name: "Hide pitch accent" }).first().click();
+});
+
 test("games are built from Japanese vocabulary with readings", async () => {
   const pic = await (await page.request.post("/api/games", { data: { type: "picture_choice" } })).json();
   expect(pic.language).toBe("ja");

@@ -6,6 +6,8 @@ import { formatReading, useReadingMode, type ReadingMode } from "@/lib/lang/clie
 import { api } from "@/lib/client/api";
 import { speak } from "@/lib/client/speech";
 import { useT } from "@/lib/i18n/client";
+import { PitchContour, PitchKana } from "@/components/Pitch";
+import { accentName, morae, pitchPattern } from "@/lib/pitch";
 
 interface Lookup {
   found: boolean;
@@ -17,23 +19,60 @@ interface Lookup {
   partOfSpeech?: string;
   emoji?: string | null;
   example?: string;
+  /** Japanese: dictionary pitch accent(s), most common first */
+  pitch?: { reading: string; accents: number[] } | null;
 }
 
 /**
  * Renders target-language text where every word can be tapped for its meaning and saved.
  * Japanese (stored word-spaced) is shown without the spaces; with a `reading`, each word gets its
- * romaji or kana above it (per the learner's reading-aid setting).
+ * romaji or kana above it (per the learner's reading-aid setting). With `showPitch` and per-word
+ * `pitch` accents, words with a known accent show their kana with pitch marks instead.
  */
-export function WordTapText({ text, reading, className = "", highlight = false, onLookup }: { text: string; reading?: string | null; className?: string; highlight?: boolean; onLookup?: () => void }) {
+export function WordTapText({
+  text,
+  reading,
+  pitch,
+  showPitch = false,
+  className = "",
+  highlight = false,
+  onLookup,
+}: {
+  text: string;
+  reading?: string | null;
+  /** per word-spaced chunk of `text`: Tokyo pitch accent (null = particle / unknown) */
+  pitch?: (number | null)[] | null;
+  showPitch?: boolean;
+  className?: string;
+  highlight?: boolean;
+  onLookup?: () => void;
+}) {
   const tr = useT();
   const [mode] = useReadingMode();
   const tokens = tokenize(text);
   const ja = isJapaneseText(text);
-  const perWord = ja && mode !== "off" ? alignReading(text, tokens, reading) : tokens.map(() => null);
-  const aligned = perWord.some(Boolean);
+  const kana = ja ? alignReading(text, tokens, reading) : tokens.map(() => null);
+  const perWord = mode !== "off" ? kana : tokens.map(() => null);
+  const accentAt = (i: number) => {
+    const c = tokens[i].chunk;
+    return showPitch && pitch && kana[i] && c !== undefined ? (pitch[c] ?? null) : null;
+  };
+  const pitched = tokens.some((_, i) => accentAt(i) !== null);
+  const aligned = perWord.some(Boolean) || pitched;
   const line = ja && !aligned ? formatReading(reading, mode) : null;
   const [open, setOpen] = useState<{ word: string; data?: Lookup; error?: string } | null>(null);
   const [saved, setSaved] = useState<Record<string, boolean>>({});
+  const [activeMora, setActiveMora] = useState<number | null>(null);
+
+  function hear(d: Lookup) {
+    const p = d.pitch;
+    if (!p) return speak(d.lemma!);
+    const n = morae(p.reading).length;
+    return speak(d.lemma!, {
+      pitch: { reading: p.reading, accent: p.accents[0] },
+      onProgress: (f) => setActiveMora(f >= 1 ? null : Math.min(n - 1, Math.floor(f * n))),
+    });
+  }
 
   async function lookup(word: string) {
     onLookup?.();
@@ -55,7 +94,9 @@ export function WordTapText({ text, reading, className = "", highlight = false, 
   function renderToken(i: number) {
     const t = tokens[i];
     if (!t.word) return <span key={i}>{t.text}</span>;
-    const r = readingFor(perWord[i], t.text, mode);
+    // Pitch marks are drawn on kana, so the other words switch from romaji to kana too.
+    const r = readingFor(perWord[i], t.text, pitched && mode === "romaji" ? "kana" : mode);
+    const accent = accentAt(i);
     return (
       <button
         key={i}
@@ -69,7 +110,7 @@ export function WordTapText({ text, reading, className = "", highlight = false, 
         {aligned ? (
           <ruby className="ruby-word">
             {t.text}
-            <rt>{r ?? "\u00a0"}</rt>
+            <rt>{accent !== null ? <PitchKana reading={kana[i]!} accent={accent} /> : (r ?? "\u00a0")}</rt>
           </ruby>
         ) : (
           t.text
@@ -106,6 +147,7 @@ export function WordTapText({ text, reading, className = "", highlight = false, 
                 </span>
               )}
               {open.data?.reading && open.data.reading === open.data.lemma && <span className="block text-xs text-muted">{kanaToRomaji(open.data.reading)}</span>}
+              {open.data?.pitch && <PitchInfo pitch={open.data.pitch} active={activeMora} />}
               {!open.data && !open.error && <span className="text-muted">{tr("Looking up…")}</span>}
               {open.error && <span className="text-danger">{tr(open.error)}</span>}
               {open.data?.found && (
@@ -121,7 +163,7 @@ export function WordTapText({ text, reading, className = "", highlight = false, 
           </span>
           {open.data?.found && (
             <span className="mt-2 flex gap-2">
-              <button onClick={() => speak(open.data!.lemma!)} className="rounded-full bg-surface-2 px-3 py-1 font-medium">
+              <button onClick={() => hear(open.data!)} className="rounded-full bg-surface-2 px-3 py-1 font-medium">
                 🔊 {tr("Hear")}
               </button>
               <button
@@ -135,6 +177,22 @@ export function WordTapText({ text, reading, className = "", highlight = false, 
           )}
         </span>
       )}
+    </span>
+  );
+}
+
+/** The tapped word's dictionary pitch accent: contour (lit up while it's spoken) + its type. */
+function PitchInfo({ pitch, active }: { pitch: { reading: string; accents: number[] }; active: number | null }) {
+  const tr = useT();
+  const m = morae(pitch.reading);
+  const [main, ...others] = pitch.accents;
+  return (
+    <span data-testid="word-pitch" className="mt-1.5 block rounded-2xl bg-bg/60 px-2 py-1">
+      <PitchContour morae={m} pattern={pitchPattern(m.length, main)} size="sm" active={active} />
+      <span className="block text-center text-[11px] text-muted">
+        {tr("Pitch accent")}: {tr(accentName(pitch.reading, main))} [{main}]
+        {others.length > 0 && ` · ${tr("also")} ${others.map((a) => `[${a}]`).join(" ")}`}
+      </span>
     </span>
   );
 }

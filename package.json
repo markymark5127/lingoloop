@@ -14,9 +14,11 @@
     "seed:hosted": "set -a && . ./.env.hosted && set +a && tsx scripts/seed.ts",
     "starters:hosted": "set -a && . ./.env.hosted && set +a && tsx scripts/generate-starters.ts",
     "reencode:hosted": "set -a && . ./.env.hosted && set +a && tsx scripts/reencode-baseline.ts",
+    "pitch:import": "tsx scripts/import-pitch-dict.ts",
+    "pitch:import:hosted": "set -a && . ./.env.hosted && set +a && tsx scripts/import-pitch-dict.ts",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "db:reset": "supabase db reset && npm run seed && npm run worker -- --once"
+    "db:reset": "supabase db reset && npm run seed && npm run pitch:import && npm run worker -- --once"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

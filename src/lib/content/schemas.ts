@@ -24,6 +24,8 @@ export type Question = z.infer<typeof Question>;
 export const VideoScene = z.object({
   text: z.string().min(2).max(160),
   reading: z.string().max(300).optional(),
+  /** Japanese: Tokyo pitch accent per word-spaced chunk of `text` (null = particle/unknown), from the pitch dictionary */
+  pitch: z.array(z.number().int().min(0).max(12).nullable()).max(80).optional(),
   translation: z.string().min(2).max(200),
   translation_ja: z.string().min(1).max(200).optional(),
   emoji: z.string().min(1).max(16),

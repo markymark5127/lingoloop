@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AIProvider } from "./types";
+import type { AIProvider, SpeakOptions } from "./types";
 import { displayText, type TargetLang } from "@/lib/lang";
 
 const BUCKET = "media";
@@ -16,11 +16,12 @@ export function ttsHash(text: string, voice = ttsVoiceKey()) {
 }
 
 /** Returns mp3 bytes (cached or freshly synthesized), or null when the provider has no TTS. */
-export async function cachedSpeak(db: SupabaseClient, ai: AIProvider, rawText: string, lang: TargetLang = "es"): Promise<{ audio: Buffer; cached: boolean } | null> {
+export async function cachedSpeak(db: SupabaseClient, ai: AIProvider, rawText: string, lang: TargetLang = "es", opts: SpeakOptions = {}): Promise<{ audio: Buffer; cached: boolean } | null> {
   if (ai.name === "offline") return null; // no server TTS; the browser voice / espeak-ng is used
   const text = displayText(rawText);
+  const pitch = lang === "ja" && opts.pitch ? `|pa:${opts.pitch.reading}:${opts.pitch.accent}` : "";
   // Spanish keys stay as before so existing cached audio keeps hitting.
-  const voice = lang === "es" ? ttsVoiceKey() : `${ttsVoiceKey()}|${lang}`;
+  const voice = lang === "es" ? ttsVoiceKey() : `${ttsVoiceKey()}|${lang}${pitch}`;
   const hash = ttsHash(text, voice);
   const path = `tts/${hash.slice(0, 2)}/${hash}.mp3`;
 
@@ -33,7 +34,7 @@ export async function cachedSpeak(db: SupabaseClient, ai: AIProvider, rawText: s
     }
   }
 
-  const audio = await ai.speak(text, lang);
+  const audio = await ai.speak(text, lang, opts);
   if (!audio) return null;
   const { error } = await db.storage.from(BUCKET).upload(path, audio, { contentType: "audio/mpeg", upsert: true });
   if (!error) {

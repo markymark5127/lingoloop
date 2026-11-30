@@ -47,6 +47,11 @@ export interface Lookup {
   reading?: string;
 }
 
+export interface SpeakOptions {
+  /** Japanese single word: say it with this Tokyo pitch accent (from the pitch dictionary) */
+  pitch?: { reading: string; accent: number };
+}
+
 export interface AIProvider {
   readonly name: "openai" | "offline";
   generateVideo(ctx: GenerationContext): Promise<VideoScript>;
@@ -56,6 +61,6 @@ export interface AIProvider {
   lookup(word: string, sentence: string, nativeLanguage?: string, lang?: TargetLang): Promise<Lookup | null>;
   translate(text: string, lang?: TargetLang): Promise<string | null>;
   /** returns audio bytes (mp3) or null if unsupported */
-  speak(text: string, lang?: TargetLang): Promise<Buffer | null>;
+  speak(text: string, lang?: TargetLang, opts?: SpeakOptions): Promise<Buffer | null>;
   transcribe(audio: File, lang?: TargetLang): Promise<string | null>;
 }

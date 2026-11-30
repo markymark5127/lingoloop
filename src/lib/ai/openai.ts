@@ -9,7 +9,8 @@ import {
   VideoScript,
   checkTargetText,
 } from "@/lib/content/schemas";
-import type { AIProvider, ChatTurnInput, GenerationContext, Lookup } from "./types";
+import type { AIProvider, ChatTurnInput, GenerationContext, Lookup, SpeakOptions } from "./types";
+import { accentName, accentNotation } from "@/lib/pitch";
 import { LANGUAGE_NAME, toLocale } from "@/lib/i18n/core";
 import { TARGET_INFO, displayText, type TargetLang } from "@/lib/lang";
 
@@ -57,9 +58,12 @@ const chunkCount = (s: string) => s.trim().split(/\s+/).length;
 /** Problems if a Japanese text/reading pair doesn't line up word-for-word. */
 function readingProblems(pairs: { text: string; reading?: string }[]): string[] {
   const bad = pairs.filter((p) => !p.reading || chunkCount(p.text) !== chunkCount(p.reading));
-  if (!bad.length) return [];
-  if (pairs.length && pairs.every((p) => chunkCount(p.text) === 1)) return ["Japanese text must have spaces between words"];
-  return [`"reading" must have exactly the same word breaks as the Japanese text (e.g. "${bad[0].text}")`];
+  // Readings become caption furigana and drive the pitch-accent lookup, so they must be pure kana.
+  const kanji = pairs.find((p) => p.reading && /[㐀-䶿一-鿿々]/.test(p.reading));
+  const out = kanji ? [`"reading" must be hiragana/katakana only, no kanji (e.g. "${kanji.reading}")`] : [];
+  if (!bad.length) return out;
+  if (pairs.length && pairs.every((p) => chunkCount(p.text) === 1)) return [...out, "Japanese text must have spaces between words"];
+  return [...out, `"reading" must have exactly the same word breaks as the Japanese text (e.g. "${bad[0].text}")`];
 }
 
 const MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
@@ -220,6 +224,7 @@ Return JSON: {"title": string (Japanese, catchy, no spaces), "summary": string (
 "questions": [{"q": English comprehension question, "options": 3 short English options, "answer": index of correct option}] (2 questions)}}.
 ${NATIVE.ja}
 ${JA_FORMAT}
+Each line becomes the video's closed captions, with furigana and per-word pitch accent taken from "reading" — so the reading must be exactly how the line is pronounced, word by word, in kana only.
 This is a viral TikTok-style video: every line is SPOKEN ON CAMERA by a creator or the characters (talking to the camera or to each other), so write it exactly the way a native Japanese creator would actually say it out loud — vlog-style, reactions, plain or casual forms — never like a textbook or a narrator.
 Open with a hook in the first line. One short spoken line per scene (it must fit a 3-8 second clip).
 Make it genuinely funny, surprising or intriguing — a mini story with a twist.`;
@@ -360,14 +365,20 @@ Corrections should show what a native speaker would naturally say, not just what
     return res.choices[0]?.message?.content?.trim() ?? null;
   }
 
-  async speak(text: string, lang: TargetLang = "es") {
+  async speak(text: string, lang: TargetLang = "es", opts: SpeakOptions = {}) {
+    const p = lang === "ja" ? opts.pitch : undefined;
+    // A dictionary accent for a single word is spelled out (e.g. は↓し = atamadaka), since TTS
+    // voices often get isolated words' pitch wrong.
+    const pitchHint = p
+      ? ` Say it as a single word with Tokyo pitch accent ${accentNotation(p.reading, p.accent)} (${accentName(p.reading, p.accent)}${p.accent === 0 ? ": low first mora, then high and flat with no drop" : `: pitch drops right after mora ${p.accent}`}).`
+      : "";
     const res = await this.audio.audio.speech.create({
       model: TTS_MODEL,
       voice: TTS_VOICE,
       input: displayText(text),
       response_format: "mp3",
       instructions: lang === "ja"
-        ? "Speak natural standard Tokyo Japanese with correct pitch accent, like a native speaker, at a slightly slower, clear pace."
+        ? `Speak natural standard Tokyo Japanese with correct pitch accent, like a native speaker, at a slightly slower, clear pace.${pitchHint}`
         : `Speak natural ${targetName(lang)} like a native speaker, warm and clear, at a slightly slower pace for a language learner.`,
     });
     return Buffer.from(await res.arrayBuffer());
