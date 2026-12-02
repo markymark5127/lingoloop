@@ -15,6 +15,7 @@ supabase start                         # Podman: export DOCKER_HOST=unix:///run/
 cp .env.example .env.local             # fill in the keys printed by `supabase start`
 supabase db reset                      # applies supabase/migrations
 npm run seed                           # vocabulary, starter stories, starter video scripts
+npm run pitch:import                   # Japanese pitch accent dictionary (Kanjium, ~124k words)
 npm run worker -- --once               # renders the 6 starter videos into real MP4s
 npm run build && npm start             # http://localhost:3000
 npm run worker                         # in a second terminal: processes generation jobs
@@ -52,6 +53,13 @@ Postgres (RLS on every table) ◀── media worker (worker/) ── claims job
 - **Learning engine** (`src/lib/engine`): deterministic, unit-tested TypeScript. It keeps separate recognition / listening / production estimates for each word. Passive exposure is capped at 0.3, so time alone never makes a word "strong". SM-2 spaced review schedules each word, and CEFR bands change only from accuracy plus retained words. Content scoring favors mostly-familiar material with a few due words and ≤25% new words.
 - **Security:** the browser never queries data tables directly. RLS still enforces own-rows-only reads. Integrity-sensitive tables (attempts, mastery, events) are read-only to clients, so the server writes them after validating. Secret game answers are excluded from client SELECT with column privileges. Comprehension answers are stripped before content leaves the server. API keys are server-only.
 - **AI safety rails:** every AI response is Zod-validated and checked for Spanish-ness and sentence length per level, then retried with the errors fed back, or rejected. Games are data-only templates rendered by fixed components. The AI never sends code to the browser.
+
+## Japanese captions & pitch accent
+
+- **Pitch dictionary:** `npm run pitch:import` loads [Kanjium](https://github.com/mifunetoshiro/kanjium)'s `accents.txt` (CC BY-SA 4.0; attribution shown in Settings) into `pitch_accents`, and tags untagged Japanese vocabulary that has a single accent. Logic lives in `src/lib/pitch`.
+- **Video captions:** before a Japanese video renders, the worker annotates every caption word with its dictionary accent (`body.scenes[].pitch`) and refuses to render if readings are missing, contain kanji, or don't line up with the words. Conjugated forms only get an accent from rules that hold for every verb (〜ま↓す, 〜ませ↓ん …), never guessed from the dictionary form. The WebVTT track carries furigana as `<ruby>`, and its media metadata records pitch coverage and per-scene caption QA.
+- **On-camera speech (Grok Imagine):** each clip is checked for burned-in text (frames plus a sharper crop of the subtitle band, aware of kana/kanji) and its audio is transcribed and compared with the caption. Clips that fail are regenerated (`IMAGINE_MAX_ATTEMPTS`). If speech still doesn't match (`CAPTION_MATCH_MIN`), the line is re-voiced with TTS, so captions always match the audio.
+- **In the app:** the 〽️ button on Japanese videos draws pitch marks over caption words. Tapping a word shows its dictionary contour, and **Hear** asks the TTS voice for that accent and lights up each mora as it plays.
 
 ## What works / what's incomplete
 

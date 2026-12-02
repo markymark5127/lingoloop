@@ -28,7 +28,29 @@ function voiceFor(lang: TargetLang): SpeechSynthesisVoice | undefined {
   return voices.find((v) => v.lang === tag) ?? voices.find((v) => v.lang.replace("_", "-").startsWith(lang));
 }
 
-function browserSpeak(text: string, rate: number, lang: TargetLang): Promise<void> {
+/** Report playback progress (0–1) to `onProgress` until `done` resolves. */
+function track(done: Promise<void>, onProgress: ((f: number) => void) | undefined, position: () => number) {
+  if (!onProgress) return done;
+  let raf = 0;
+  const tick = () => {
+    onProgress(Math.min(1, Math.max(0, position())));
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  return done.finally(() => {
+    cancelAnimationFrame(raf);
+    onProgress(1);
+  });
+}
+
+function browserSpeak(text: string, rate: number, lang: TargetLang, onProgress?: (f: number) => void): Promise<void> {
+  // The browser voice gives no reliable timing, so progress is estimated from the text length.
+  const started = performance.now();
+  const estimate = (400 + [...text].length * (lang === "ja" ? 170 : 75)) / rate;
+  return track(browserUtter(text, rate, lang), onProgress, () => (performance.now() - started) / estimate);
+}
+
+function browserUtter(text: string, rate: number, lang: TargetLang): Promise<void> {
   return new Promise((resolve) => {
     if (typeof speechSynthesis === "undefined") return resolve();
     const u = new SpeechSynthesisUtterance(text);
@@ -44,39 +66,51 @@ function browserSpeak(text: string, rate: number, lang: TargetLang): Promise<voi
   });
 }
 
-export async function speak(raw: string, opts: { rate?: number; lang?: TargetLang } = {}): Promise<void> {
+export interface SpeakOptions {
+  rate?: number;
+  lang?: TargetLang;
+  /** Japanese single word: ask the server voice for this dictionary pitch accent */
+  pitch?: { reading: string; accent: number };
+  /** playback progress 0–1 (e.g. to light up morae on a pitch contour as they're spoken) */
+  onProgress?: (fraction: number) => void;
+}
+
+export async function speak(raw: string, opts: SpeakOptions = {}): Promise<void> {
   stopSpeaking();
   const rate = opts.rate ?? 0.95;
   const lang = opts.lang ?? langOfText(raw);
   const text = displayText(raw);
+  const pitch = lang === "ja" ? opts.pitch : undefined;
   if (serverTts !== false) {
     try {
-      let url = cache.get(`${lang}|${text}`);
+      const key = `${lang}|${text}${pitch ? `|${pitch.reading}:${pitch.accent}` : ""}`;
+      let url = cache.get(key);
       if (!url) {
-        const res = await fetch("/api/audio/speak", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, lang }) });
+        const res = await fetch("/api/audio/speak", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, lang, ...(pitch ? { pitch } : {}) }) });
         if (res.status === 204) {
           serverTts = false;
-          return browserSpeak(text, rate, lang);
+          return browserSpeak(text, rate, lang, opts.onProgress);
         }
         if (!res.ok) throw new Error("tts failed");
         serverTts = true;
         url = URL.createObjectURL(await res.blob());
-        cache.set(`${lang}|${text}`, url);
+        cache.set(key, url);
       }
       const audio = new Audio(url);
       audio.playbackRate = rate;
       current = audio;
-      await new Promise<void>((resolve) => {
+      const done = new Promise<void>((resolve) => {
         audio.onended = () => resolve();
         audio.onerror = () => resolve();
         audio.play().catch(() => resolve());
       });
+      await track(done, opts.onProgress, () => (audio.duration ? audio.currentTime / audio.duration : 0));
       return;
     } catch {
       /* fall through */
     }
   }
-  return browserSpeak(text, rate, lang);
+  return browserSpeak(text, rate, lang, opts.onProgress);
 }
 
 // ---------------------------------------------------------------- input

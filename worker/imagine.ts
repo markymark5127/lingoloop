@@ -16,6 +16,8 @@ import { z } from "zod";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { captionMatch } from "../src/lib/content/captions";
+import { toTarget } from "../src/lib/lang";
 
 const run = promisify(execFile);
 
@@ -148,20 +150,36 @@ export async function generateClip(prompt: string, seconds: number, outFile: str
   throw new Error(`Grok Imagine timed out (request ${started.request_id})`);
 }
 
+export interface OverlayCheck {
+  overlay: boolean;
+  /** where the overlay sits (the app's caption box only covers the lower band) */
+  where?: "top" | "middle" | "bottom" | "none";
+  /** the overlay text as read from the frame, if any */
+  text?: string;
+}
+
 /**
  * Grok Imagine sometimes burns subtitles into the clip even when told not to. The app draws its own
- * tap-to-translate captions, so show Grok two frames and ask whether there's on-screen text.
+ * tap-to-translate captions, so show a vision model frames from across the clip, plus a sharper
+ * crop of the lower band where subtitles usually sit, and ask whether there's overlay text.
+ * Japanese subtitles (kana/kanji) are small and easy to miss at low resolution, hence the crop.
+ * If `line` is given and the overlay text reads like the spoken line, it's subtitles for sure.
  */
-export async function hasBurnedInText(file: string): Promise<boolean> {
+export async function detectOverlayText(file: string, line?: { text: string; reading?: string }, language = "es"): Promise<OverlayCheck> {
   const { stdout } = await run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file]);
   const dur = parseFloat(stdout) || 3;
   const images: string[] = [];
-  for (const at of [0.45, 0.85]) {
-    const jpg = `${file}.${at}.jpg`;
-    await run("ffmpeg", ["-v", "error", "-y", "-ss", (dur * at).toFixed(2), "-i", file, "-frames:v", "1", "-vf", "scale=360:-1", jpg]);
+  const grab = async (at: number, vf: string) => {
+    const jpg = `${file}.${at}.${images.length}.jpg`;
+    await run("ffmpeg", ["-v", "error", "-y", "-ss", (dur * at).toFixed(2), "-i", file, "-frames:v", "1", "-vf", vf, jpg]);
     images.push((await readFile(jpg)).toString("base64"));
     await rm(jpg, { force: true });
-  }
+  };
+  for (const at of [0.25, 0.55, 0.85]) await grab(at, "scale=360:-1");
+  // Lower 40% of the frame at full width: where burned-in subtitles almost always appear.
+  await grab(0.55, "crop=iw:ih*0.4:0:ih*0.6,scale=720:-1");
+
+  const lang = LANGUAGE_NAME[language] ?? "Spanish";
   const client = new OpenAI({ apiKey: KEY(), baseURL: BASE_URL() });
   const res = await client.chat.completions.create({
     model: process.env.IMAGINE_PLANNER_MODEL || process.env.GROK_MODEL || "grok-4.7",
@@ -171,17 +189,29 @@ export async function hasBurnedInText(file: string): Promise<boolean> {
       {
         role: "user",
         content: [
-          { type: "text", text: 'Do these video frames contain any overlay added on top of the footage: subtitles, captions, other written text, a watermark, a logo (for example a TikTok logo) or app interface elements? Ignore text that is naturally part of the scene, like shop signs or a phone screen. Answer JSON {"subtitles": true|false}.' },
+          {
+            type: "text",
+            text:
+              `These are 3 frames from a short vertical video, then a zoomed crop of the bottom 40% of the middle frame. ` +
+              `Is there any overlay added on top of the footage: subtitles or captions (in any script — ${lang}${language === "ja" ? " hiragana, katakana or kanji" : ""}, English, or other), karaoke-style text, speech bubbles, a title card, a watermark, a logo (for example a TikTok logo) or app interface elements? ` +
+              `Ignore text that is physically part of the scene, like shop signs, menus, posters or a phone screen held by someone. ` +
+              `Answer JSON {"overlay": true|false, "where": "top"|"middle"|"bottom"|"none", "text": the overlay text you can read, or ""}.`,
+          },
           ...images.map((b64) => ({ type: "image_url" as const, image_url: { url: `data:image/jpeg;base64,${b64}` } })),
         ],
       },
     ],
   });
+  let out: OverlayCheck = { overlay: false };
   try {
-    return JSON.parse(res.choices[0]?.message?.content ?? "{}").subtitles === true;
+    const j = JSON.parse(res.choices[0]?.message?.content ?? "{}");
+    out = { overlay: j.overlay === true || j.subtitles === true, where: j.where, text: typeof j.text === "string" ? j.text : undefined };
   } catch {
-    return false;
+    return out;
   }
+  // Text that reads like the spoken line is subtitles even if the model hedged on "overlay".
+  if (!out.overlay && out.text && line && captionMatch(line, out.text, toTarget(language)) >= 0.5) out.overlay = true;
+  return out;
 }
 
 /**
@@ -204,18 +234,44 @@ export function audioOnlyVariant(prompt: string) {
     `AUDIO ONLY (spoken, never written on screen): ${speaker} speaks this line aloud in natural native ${lang}, lip-synced: ${line}`;
 }
 
+export interface SpeechCheck {
+  /** null when speech couldn't be checked (no transcription provider) */
+  ok: boolean | null;
+  score?: number;
+  heard?: string;
+}
+
+export interface CleanClip {
+  duration: number;
+  attempts: number;
+  overlay: OverlayCheck;
+  speech: SpeechCheck;
+}
+
 /**
- * generateClip with one retry when the result has burned-in subtitles/watermarks. Speaking clips
- * often get captions anyway; the app's caption box covers that band, so more retries aren't worth it.
+ * generateClip, retried (up to IMAGINE_MAX_ATTEMPTS, default 2) when the result has burned-in
+ * subtitles/watermarks, or — with `verifySpeech` — when the character didn't actually say the
+ * caption line. Returns the last clip with what was found, so the caller can fix the audio.
  */
-export async function generateCleanClip(prompt: string, seconds: number, outFile: string): Promise<number> {
+export async function generateCleanClip(
+  prompt: string,
+  seconds: number,
+  outFile: string,
+  opts: { line?: { text: string; reading?: string }; language?: string; verifySpeech?: (file: string) => Promise<SpeechCheck> } = {},
+): Promise<CleanClip> {
   const attempts = Number(process.env.IMAGINE_MAX_ATTEMPTS ?? 2);
-  let dur = 0;
+  let result: CleanClip = { duration: 0, attempts: 0, overlay: { overlay: false }, speech: { ok: null } };
   for (let attempt = 1; attempt <= attempts; attempt++) {
-    dur = await generateClip(attempt === 1 ? audioOnlyVariant(prompt) : `${audioOnlyVariant(prompt)} Do not show any words on screen.`, seconds, outFile);
-    const text = await hasBurnedInText(outFile).catch(() => false);
-    if (!text) return dur;
-    console.warn(`[imagine] clip has burned-in subtitles/watermark (attempt ${attempt}/${attempts})${attempt < attempts ? ", regenerating" : ", keeping it"}`);
+    const duration = await generateClip(attempt === 1 ? audioOnlyVariant(prompt) : `${audioOnlyVariant(prompt)} Do not show any words on screen. Say the line exactly as written.`, seconds, outFile);
+    const overlay = await detectOverlayText(outFile, opts.line, opts.language).catch(() => ({ overlay: false }) as OverlayCheck);
+    const speech = opts.verifySpeech ? await opts.verifySpeech(outFile).catch(() => ({ ok: null }) as SpeechCheck) : { ok: null };
+    result = { duration, attempts: attempt, overlay, speech };
+    const problems = [
+      overlay.overlay ? `burned-in text${overlay.where ? ` (${overlay.where})` : ""}` : "",
+      speech.ok === false ? `speech doesn't match the caption (score ${speech.score}, heard "${speech.heard}")` : "",
+    ].filter(Boolean);
+    if (!problems.length) return result;
+    console.warn(`[imagine] clip problems (attempt ${attempt}/${attempts}): ${problems.join("; ")}${attempt < attempts ? ", regenerating" : ", keeping it"}`);
   }
-  return dur;
+  return result;
 }

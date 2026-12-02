@@ -9,7 +9,7 @@ import { GenerateButton } from "@/components/GenerateButton";
 import { Chip, EmptyState, ErrorBox, Spinner } from "@/components/ui";
 import { useT } from "@/lib/i18n/client";
 import { TARGET_INFO } from "@/lib/lang";
-import { useTarget } from "@/lib/lang/client";
+import { usePitchDisplay, useTarget } from "@/lib/lang/client";
 import { GENERATION_ENABLED } from "@/lib/features";
 
 const WHAT_HAPPENED = { es: "¿Qué pasó?", ja: "どんな話でしたか？" } as const;
@@ -17,6 +17,8 @@ const WHAT_HAPPENED = { es: "¿Qué pasó?", ja: "どんな話でしたか？" }
 interface Scene {
   text: string;
   reading?: string;
+  /** Japanese: pitch accent per word (from the pitch dictionary, added when the video was rendered) */
+  pitch?: (number | null)[];
   translation: string;
   emoji: string;
 }
@@ -145,6 +147,8 @@ function VideoCard({ item, active, onNext }: { item: VideoItem; active: boolean;
   const [muted, setMuted] = useState(false);
   const [slow, setSlow] = useState(false);
   const [showEn, setShowEn] = useState(false);
+  const [showPitch, setShowPitch] = usePitchDisplay();
+  const hasPitch = lang === "ja" && item.body.scenes.some((s) => s.pitch?.some((a) => a !== null));
   const [liked, setLiked] = useState(!!item.progress?.liked);
   const [bookmarked, setBookmarked] = useState(!!item.progress?.bookmarked);
   const [ended, setEnded] = useState(false);
@@ -281,6 +285,8 @@ function VideoCard({ item, active, onNext }: { item: VideoItem; active: boolean;
             <WordTapText
               text={scene.text}
               reading={scene.reading}
+              pitch={scene.pitch}
+              showPitch={hasPitch && showPitch}
               className={`block font-display text-2xl font-bold leading-snug transition ${speaking ? "text-white" : "text-white/85"}`}
               onLookup={() => ref.current?.pause()}
             />
@@ -296,6 +302,7 @@ function VideoCard({ item, active, onNext }: { item: VideoItem; active: boolean;
         <Action label={tr("Repeat sentence")} icon="🔁" onClick={replayLine} />
         <Action label={slow ? tr("Normal speed") : tr("Slow down")} icon={slow ? "🐢" : "🐇"} active={slow} onClick={() => setSlow(!slow)} />
         <Action label={showEn ? tr("Hide translation") : tr("Show translation")} icon="🌐" active={showEn} onClick={() => setShowEn(!showEn)} />
+        {hasPitch && <Action label={showPitch ? tr("Hide pitch accent") : tr("Show pitch accent")} icon="〽️" active={showPitch} onClick={() => setShowPitch(!showPitch)} />}
         <Action label={tr("Skip")} icon="⏭️" onClick={() => { progress({ skipped: true }); onNext(); }} />
       </div>
 

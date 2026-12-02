@@ -74,3 +74,27 @@ export function formatReading(reading: string | null | undefined, mode: ReadingM
   if (!reading || mode === "off") return null;
   return mode === "romaji" ? kanaToRomaji(reading) : reading.replace(/\s+/g, " ");
 }
+
+// ---------------------------------------------------------------- Japanese pitch accent marks
+const PITCH_KEY = "ll_pitch";
+const readPitch = () => {
+  try {
+    return localStorage.getItem(PITCH_KEY) === "on";
+  } catch {
+    return false;
+  }
+};
+
+/** Whether captions show pitch-accent marks over Japanese words (per device, off by default). */
+export function usePitchDisplay(): [boolean, (on: boolean) => void] {
+  const on = useSyncExternalStore(subscribe, readPitch, () => false);
+  const set = useCallback((v: boolean) => {
+    try {
+      localStorage.setItem(PITCH_KEY, v ? "on" : "off");
+    } catch {
+      /* private mode: the choice can't persist */
+    }
+    window.dispatchEvent(new Event(EVENT));
+  }, []);
+  return [on, set];
+}

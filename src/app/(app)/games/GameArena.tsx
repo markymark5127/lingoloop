@@ -8,6 +8,7 @@ import type { GamePayload, GameType } from "@/lib/engine/games";
 import { Button, Chip, ErrorBox, Spinner } from "@/components/ui";
 import { useT } from "@/lib/i18n/client";
 import { ReadingText } from "@/components/WordTapText";
+import { PitchContour } from "@/components/Pitch";
 import { displayText } from "@/lib/lang";
 import { formatReading, useReadingMode, useTarget } from "@/lib/lang/client";
 
@@ -449,29 +450,6 @@ function MemoryMatch({ game, p, feedback, onAnswer }: { game: Game; p: Extract<G
   );
 }
 
-/** A pitch contour: dots high/low over each mora, plus the following particle (hollow). */
-function Contour({ morae, pattern, size = "md" }: { morae: string[]; pattern: number[]; size?: "md" | "lg" }) {
-  const step = size === "lg" ? 44 : 34;
-  const hi = 12;
-  const lo = size === "lg" ? 46 : 38;
-  const w = step * pattern.length;
-  const pts = pattern.map((h, i) => [step / 2 + i * step, h ? hi : lo] as const);
-  const labels = [...morae, "が"];
-  return (
-    <svg viewBox={`0 0 ${w} ${lo + 30}`} width={w} height={lo + 30} role="img" aria-label={pattern.map((h) => (h ? "H" : "L")).join("")} className="mx-auto block">
-      <polyline points={pts.map((p) => p.join(",")).join(" ")} fill="none" stroke="currentColor" strokeWidth={3} strokeLinejoin="round" className="text-accent-2" />
-      {pts.map(([x, y], i) => (
-        <circle key={i} cx={x} cy={y} r={6} className={i === pts.length - 1 ? "fill-bg stroke-accent-2" : "fill-accent-2"} strokeWidth={3} />
-      ))}
-      {labels.map((m, i) => (
-        <text key={i} x={step / 2 + i * step} y={lo + 24} textAnchor="middle" className={`fill-current text-[15px] font-semibold ${i === labels.length - 1 ? "opacity-50" : ""}`}>
-          {m}
-        </text>
-      ))}
-    </svg>
-  );
-}
-
 function PitchAccent({ p, feedback, onAnswer }: { p: Extract<GamePayload, { type: "pitch_accent" }>; feedback: Feedback | null; onAnswer: (r: unknown) => void }) {
   const t = useT();
   const speakText = p.speak;
@@ -489,7 +467,7 @@ function PitchAccent({ p, feedback, onAnswer }: { p: Extract<GamePayload, { type
           <ReadingText text={p.word} reading={p.reading} className="font-display text-4xl font-extrabold" />
         ) : (
           <div data-testid="pitch-contour" className="rounded-2xl bg-bg px-4 py-2">
-            <Contour morae={p.morae} pattern={p.contour} size="lg" />
+            <PitchContour morae={p.morae} pattern={p.contour} size="lg" />
           </div>
         )}
         {speakText && p.audio !== "none" && (
@@ -502,7 +480,7 @@ function PitchAccent({ p, feedback, onAnswer }: { p: Extract<GamePayload, { type
         <div className="grid gap-3 sm:grid-cols-2">
           {p.options.map((pattern, i) => (
             <button key={i} data-testid="pitch-option" disabled={!!feedback} onClick={() => onAnswer({ index: i })} aria-label={t("Option {emoji}", { emoji: pattern.map((h) => (h ? "H" : "L")).join("") })} className={`rounded-2xl border-2 bg-bg p-3 transition ${state(i)}`}>
-              <Contour morae={p.morae} pattern={pattern} />
+              <PitchContour morae={p.morae} pattern={pattern} />
             </button>
           ))}
         </div>

@@ -510,4 +510,11 @@ export const JA: Record<string, string> = {
   "Shown above each Japanese word in videos, stories, games and chats. Auto fades it as you level up: romaji at A1, kana over kanji at A2–B1, none from B2. Saved on this device.": "動画・物語・ゲーム・会話で、日本語の各単語の上に表示されます。「自動」ではレベルに合わせて減っていきます（A1はローマ字、A2〜B1は漢字にかな、B2以降はなし）。この端末に保存されます。",
   "Pitch accent": "ピッチアクセント",
   "Pitch accent games are for Japanese.": "ピッチアクセントのゲームは日本語学習者向けです。",
+  "Show pitch accent": "ピッチアクセントを表示",
+  "Hide pitch accent": "ピッチアクセントを隠す",
+  "heiban": "平板型",
+  "atamadaka": "頭高型",
+  "nakadaka": "中高型",
+  "odaka": "尾高型",
+  "also": "ほかに",
 };
