@@ -3,7 +3,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { rankedContent, userLocale } from "@/lib/learning/service";
 import { localizeContent } from "@/lib/i18n/content";
-import { publicQuestions, type Question } from "@/lib/content/schemas";
+import { publicBody } from "@/lib/content/schemas";
 
 /** Personalized, ranked content. Correct quiz answers are stripped before leaving the server. */
 export const GET = route(async (req) => {
@@ -17,15 +17,7 @@ export const GET = route(async (req) => {
   return {
     items: items.map((row) => {
       const c = localizeContent(row, locale);
-      const body = c.body as { questions?: Question[]; chapters?: { questions: Question[] }[] };
-      return {
-        ...c,
-        body: {
-          ...body,
-          questions: body.questions ? publicQuestions(body.questions) : undefined,
-          chapters: body.chapters?.map((ch) => ({ ...ch, questions: publicQuestions(ch.questions) })),
-        },
-      };
+      return { ...c, body: publicBody(c.body) };
     }),
   };
 });

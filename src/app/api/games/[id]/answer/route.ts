@@ -2,7 +2,8 @@ import { z } from "zod";
 import { route, requireUser, parseJson, rateLimit, HttpError } from "@/lib/api/http";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getProfile, loadVocab, reassessLevel, recordAnswers, targetOf } from "@/lib/learning/service";
-import { GAME_SKILL, GAME_WEIGHT, checkPair, label, validate, type BuiltGame, type GameType } from "@/lib/engine";
+import { GAME_SKILL, GAME_WEIGHT, checkPair, label, validate } from "@/lib/engine";
+import { gameFromRow } from "@/lib/engine/game-schemas";
 
 const Body = z.object({
   response: z.union([
@@ -26,22 +27,22 @@ export const POST = route(async (req, ctx: { params: Promise<{ id: string }> }) 
   const admin = supabaseAdmin();
   const { data: g } = await admin.from("game_instances").select("*").eq("id", id).eq("user_id", user.id).maybeSingle();
   if (!g) throw new HttpError(404, "Game not found");
+  const game = gameFromRow(g);
 
   // Memory match: check a single flipped pair without ending the game.
-  if (b.checkPair) return { match: checkPair(g.answer, b.checkPair[0], b.checkPair[1]) };
+  if (b.checkPair) return { match: checkPair(game.answer, b.checkPair[0], b.checkPair[1]) };
 
   if (g.answered_at) throw new HttpError(409, "This game was already answered");
   if (!b.response) throw new HttpError(400, "Missing response");
-  const game: BuiltGame = { type: g.game_type, payload: g.payload, answer: g.answer, vocabIds: g.vocab_ids };
-  const v = validate(game, b.response as never);
+  const v = validate(game, b.response);
   // Memory match counts as fully correct only with few mistakes.
-  const correct = g.game_type === "memory_match" ? v.correct && (b.mistakes ?? 0) <= 2 : v.correct;
-  const perVocab = g.game_type === "memory_match" ? v.perVocab.map((p) => ({ ...p, correct })) : v.perVocab;
+  const correct = game.type === "memory_match" ? v.correct && (b.mistakes ?? 0) <= 2 : v.correct;
+  const perVocab = game.type === "memory_match" ? v.perVocab.map((p) => ({ ...p, correct })) : v.perVocab;
 
   await admin.from("game_attempts").insert({ game_id: id, user_id: user.id, response: b.response, correct, time_ms: b.timeMs ?? null });
   await admin.from("game_instances").update({ answered_at: new Date().toISOString() }).eq("id", id);
 
-  const type = g.game_type as GameType;
+  const type = game.type;
   const skill = GAME_SKILL[type];
   const rows = await recordAnswers(
     admin,
@@ -60,7 +61,7 @@ export const POST = route(async (req, ctx: { params: Promise<{ id: string }> }) 
   return {
     correct,
     expected: v.expected,
-    answerText: g.game_type === "pitch_accent" ? null : g.game_type === "story_challenge" ? (g.payload.options as string[])[Number(v.expected)] : expectedVocab ? `${expectedVocab.emoji ? `${expectedVocab.emoji} ` : ""}${expectedVocab.lemma}` : typeof v.expected === "string" ? v.expected : null,
+    answerText: game.payload.type === "pitch_accent" ? null : game.payload.type === "story_challenge" ? game.payload.options[Number(v.expected)] : expectedVocab ? `${expectedVocab.emoji ? `${expectedVocab.emoji} ` : ""}${expectedVocab.lemma}` : typeof v.expected === "string" ? v.expected : null,
     focus: focus ? { lemma: focus.lemma, reading: focus.reading ?? null, emoji: focus.emoji } : null,
     mastery: rows.slice(0, 3).map((r) => ({ lemma: byId.get(r.vocab_id)?.lemma, skill, value: r[skill], label: label(r[skill]) })),
     level,

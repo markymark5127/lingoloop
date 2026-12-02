@@ -4,7 +4,7 @@
  * once, stored in Supabase Storage, and served from there afterwards — for every user.
  */
 import { createHash } from "node:crypto";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "@/lib/supabase/types";
 import type { AIProvider, SpeakOptions } from "./types";
 import { displayText, type TargetLang } from "@/lib/lang";
 
@@ -16,7 +16,7 @@ export function ttsHash(text: string, voice = ttsVoiceKey()) {
 }
 
 /** Returns mp3 bytes (cached or freshly synthesized), or null when the provider has no TTS. */
-export async function cachedSpeak(db: SupabaseClient, ai: AIProvider, rawText: string, lang: TargetLang = "es", opts: SpeakOptions = {}): Promise<{ audio: Buffer; cached: boolean } | null> {
+export async function cachedSpeak(db: Db, ai: AIProvider, rawText: string, lang: TargetLang = "es", opts: SpeakOptions = {}): Promise<{ audio: Buffer; cached: boolean } | null> {
   if (ai.name === "offline") return null; // no server TTS; the browser voice / espeak-ng is used
   const text = displayText(rawText);
   const pitch = lang === "ja" && opts.pitch ? `|pa:${opts.pitch.reading}:${opts.pitch.accent}` : "";

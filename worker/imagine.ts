@@ -18,6 +18,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { captionMatch } from "../src/lib/content/captions";
 import { toTarget } from "../src/lib/lang";
+import { errorMessage } from "../src/lib/errors";
 
 const run = promisify(execFile);
 
@@ -93,7 +94,7 @@ Never include written text, captions, subtitles, signs, logos or speech bubbles 
           : `${shot.visual} Style: ${plan.style}. Characters: ${plan.characters}. Vertical 9:16 video. ${NO_TEXT}`,
       );
     } catch (e) {
-      feedback = `\n\nYour previous answer was invalid (${(e as Error).message}). Return valid JSON exactly as specified.`;
+      feedback = `\n\nYour previous answer was invalid (${errorMessage(e)}). Return valid JSON exactly as specified.`;
     }
   }
   throw new Error("Grok shot planner returned invalid JSON 3 times");
@@ -263,8 +264,8 @@ export async function generateCleanClip(
   let result: CleanClip = { duration: 0, attempts: 0, overlay: { overlay: false }, speech: { ok: null } };
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const duration = await generateClip(attempt === 1 ? audioOnlyVariant(prompt) : `${audioOnlyVariant(prompt)} Do not show any words on screen. Say the line exactly as written.`, seconds, outFile);
-    const overlay = await detectOverlayText(outFile, opts.line, opts.language).catch(() => ({ overlay: false }) as OverlayCheck);
-    const speech = opts.verifySpeech ? await opts.verifySpeech(outFile).catch(() => ({ ok: null }) as SpeechCheck) : { ok: null };
+    const overlay = await detectOverlayText(outFile, opts.line, opts.language).catch((): OverlayCheck => ({ overlay: false }));
+    const speech = opts.verifySpeech ? await opts.verifySpeech(outFile).catch((): SpeechCheck => ({ ok: null })) : { ok: null };
     result = { duration, attempts: attempt, overlay, speech };
     const problems = [
       overlay.overlay ? `burned-in text${overlay.where ? ` (${overlay.where})` : ""}` : "",

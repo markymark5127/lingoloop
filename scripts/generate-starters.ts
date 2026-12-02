@@ -16,12 +16,14 @@
  */
 import { config } from "dotenv";
 import { createClient } from "@supabase/supabase-js";
+import type { Database } from "../src/lib/supabase/types";
 import { createProvider } from "../src/lib/ai/factory";
 import { OpenAIProvider } from "../src/lib/ai/openai";
 import { GENRES, checkTargetText, type VideoScript } from "../src/lib/content/schemas";
-import { CEFR_LEVELS } from "../src/lib/engine/level";
+import { CEFR_LEVELS, toCefr } from "../src/lib/engine/level";
 import { linkContentVocabulary, loadVocab } from "../src/lib/learning/service";
 import type { TargetLang } from "../src/lib/lang";
+import { errorMessage } from "../src/lib/errors";
 
 config({ path: ".env.local" });
 config();
@@ -31,7 +33,7 @@ const LEVELS = ["A1", "A2", "B1"] as const;
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split("=").slice(1).join("=");
 const flag = (name: string) => process.argv.includes(`--${name}`);
 
-const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
+const db = createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
 const since = arg("since") ?? new Date().toISOString();
 
 async function preflightGrok() {
@@ -81,7 +83,7 @@ async function generate() {
     const vocab = await loadVocab(db, language, true);
     for (const level of LEVELS) {
       const levelIdx = CEFR_LEVELS.indexOf(level);
-      const core = vocab.filter((v) => CEFR_LEVELS.indexOf(v.cefr as (typeof CEFR_LEVELS)[number]) <= levelIdx);
+      const core = vocab.filter((v) => CEFR_LEVELS.indexOf(toCefr(v.cefr)) <= levelIdx);
       for (const genre of GENRES) {
         const key = `${language}:${level}:${genre}`;
         if (only && key !== only.join(":")) continue;
@@ -106,7 +108,7 @@ async function generate() {
           if (jErr) throw new Error(jErr.message);
           console.log(`[starters] queued ${key}: ${script.title}`);
         } catch (e) {
-          const msg = (e as Error).message;
+          const msg = errorMessage(e);
           failures.push(`${key}: ${msg}`);
           console.error(`[starters] FAILED ${key}: ${msg}`);
           // Out of credits / auth problems won't fix themselves — stop instead of burning through the list.
@@ -120,6 +122,6 @@ async function generate() {
 }
 
 (flag("delete-old") ? deleteOld() : generate()).catch((e) => {
-  console.error(`[starters] ${(e as Error).message}`);
+  console.error(`[starters] ${errorMessage(e)}`);
   process.exit(1);
 });

@@ -12,18 +12,20 @@
  */
 import { config } from "dotenv";
 import { createClient } from "@supabase/supabase-js";
+import type { Database } from "../src/lib/supabase/types";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { errorMessage } from "../src/lib/errors";
 
 config({ path: ".env.local" });
 config();
 
 const run = promisify(execFile);
 const dry = process.argv.includes("--dry-run");
-const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
+const db = createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
 
 async function profileOf(file: string) {
   const { stdout } = await run("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=profile", "-of", "csv=p=0", file]);
@@ -61,7 +63,7 @@ async function main() {
         console.log(`[reencode] ${i + 1}/${todo.length} ${a.storage_path} (${before} -> ${after})`);
       } catch (e) {
         failed++;
-        console.error(`[reencode] ${i + 1}/${todo.length} FAILED ${a.storage_path}: ${(e as Error).message}`);
+        console.error(`[reencode] ${i + 1}/${todo.length} FAILED ${a.storage_path}: ${errorMessage(e)}`);
       }
     }
   } finally {
@@ -72,6 +74,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(`[reencode] ${(e as Error).message}`);
+  console.error(`[reencode] ${errorMessage(e)}`);
   process.exit(1);
 });

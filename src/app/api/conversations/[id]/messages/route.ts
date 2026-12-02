@@ -6,6 +6,9 @@ import { ai } from "@/lib/ai";
 import { generationContext, recordAnswers, recordExposure, vocabIdsInText, logEvent } from "@/lib/learning/service";
 import { normalize } from "@/lib/engine";
 
+/** `conversation_messages.role` is checked in the database to be one of these two. */
+const chatRole = (role: string): "user" | "assistant" => (role === "user" ? "user" : "assistant");
+
 const Body = z.object({ content: z.string().trim().min(1).max(500), viaVoice: z.boolean().default(false) });
 const DAILY_LIMIT = Number(process.env.DAILY_AI_MESSAGE_LIMIT ?? 200);
 
@@ -38,7 +41,7 @@ export const POST = route(async (req, ctx: { params: Promise<{ id: string }> }) 
     scenario,
     level: session.level,
     nativeLanguage: profile.native_language,
-    history: (history ?? []) as { role: "user" | "assistant"; content: string }[],
+    history: (history ?? []).map((m) => ({ role: chatRole(m.role), content: m.content })),
     userMessage: b.content,
     knownWords: gen.knownWords,
     focusWords: gen.focusWords,
