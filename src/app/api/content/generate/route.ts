@@ -6,6 +6,9 @@ import { getProfile, targetOf } from "@/lib/learning/service";
 import { makeT, toLocale } from "@/lib/i18n/core";
 import { GENERATION_ENABLED } from "@/lib/features";
 
+/** The part of `generation_jobs.input` used to match an in-flight request. */
+const JobInput = z.object({ language: z.string().optional() });
+
 const Body = z.object({
   kind: z.enum(["video", "story"]),
   genre: z.enum(GENRES).optional(),
@@ -51,7 +54,7 @@ export const POST = route(async (req) => {
   }
   const { data: active } = await admin.from("generation_jobs").select("id, kind, status, progress, error, content_id, input").eq("user_id", user.id).in("status", ["queued", "running"]).limit(3);
   // Same request already in flight for this learner? Hand back that job instead of paying twice.
-  const same = active?.find((j) => j.kind === b.kind && ((j as { input?: { language?: string } }).input?.language ?? "es") === lang);
+  const same = active?.find((j) => j.kind === b.kind && (JobInput.safeParse(j.input).data?.language ?? "es") === lang);
   if (same) return { job: same, joined: true };
   if ((active?.length ?? 0) >= 2) throw new HttpError(429, t("You already have content being generated — hang tight!"));
   const { data, error } = await admin
@@ -83,5 +86,5 @@ async function findInLibrary(admin: Admin, userId: string, kind: "video" | "stor
     admin.from("content_progress").select("content_id").eq("user_id", userId).limit(5000),
   ]);
   const opened = new Set((seen ?? []).map((s) => s.content_id));
-  return (items ?? []).find((c) => !opened.has(c.id) && (kind === "story" || (c.media_assets as { kind: string }[]).some((m) => m.kind === "video"))) ?? null;
+  return (items ?? []).find((c) => !opened.has(c.id) && (kind === "story" || c.media_assets.some((m) => m.kind === "video"))) ?? null;
 }

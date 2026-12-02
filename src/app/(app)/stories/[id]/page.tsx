@@ -1,35 +1,23 @@
 "use client";
 import Link from "next/link";
-import { use, useCallback, useEffect, useRef, useState } from "react";
-import { api } from "@/lib/client/api";
+import { use, useEffect, useRef, useState } from "react";
+import { api, apiSend } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { Story } from "@/lib/client/schemas";
 import { speak, stopSpeaking } from "@/lib/client/speech";
 import { sentences } from "@/lib/engine/text";
 import { useActivityTimer } from "@/lib/client/useActivityTimer";
 import { WordTapText } from "@/components/WordTapText";
-import { Quiz, type PublicQuestion } from "@/components/Quiz";
+import { Quiz } from "@/components/Quiz";
 import { Button, ErrorBox, Spinner } from "@/components/ui";
 import { useT } from "@/lib/i18n/client";
 import { isJapaneseText } from "@/lib/lang";
 
-interface Story {
-  id: string;
-  title: string;
-  genre: string;
-  cefr: string;
-  summary: string;
-  series: string | null;
-  series_order: number | null;
-  body: { characters: string[]; chapters: { title: string; paragraphs: { es: string; reading?: string; en: string }[]; questions: PublicQuestion[] }[] };
-  progress: { position: number; completed: boolean; bookmarked: boolean } | null;
-  next: { id: string; title: string } | null;
-}
 
 export default function StoryReader({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   useActivityTimer("story");
   const t = useT();
-  const [story, setStory] = useState<Story | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [chapter, setChapter] = useState(0);
   const [showEn, setShowEn] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
@@ -38,26 +26,21 @@ export default function StoryReader({ params }: { params: Promise<{ id: string }
   const [quizDone, setQuizDone] = useState(false);
   const stopFlag = useRef(false);
 
-  const load = useCallback(async () => {
-    try {
-      const s = await api<Story>(`/api/content/${id}`);
-      setStory(s);
+  const { data: story, error, reload } = useApiQuery(`/api/content/${id}`, () => api(`/api/content/${id}`, Story), {
+    onData: (s) => {
       setBookmarked(!!s.progress?.bookmarked);
       setChapter(Math.min(s.body.chapters.length - 1, Math.floor(s.progress?.position ?? 0)));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [id]);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch data on mount / when filters change
-    load();
-    return () => {
+    },
+  });
+  useEffect(
+    () => () => {
       stopFlag.current = true;
       stopSpeaking();
-    };
-  }, [load]);
+    },
+    [],
+  );
 
-  const save = (patch: Record<string, unknown>) => api(`/api/content/${id}/progress`, { method: "POST", json: patch }).catch(() => {});
+  const save = (patch: Record<string, unknown>) => apiSend(`/api/content/${id}/progress`, { method: "POST", json: patch }).catch(() => {});
 
   async function narrate() {
     if (!story) return;
@@ -90,7 +73,7 @@ export default function StoryReader({ params }: { params: Promise<{ id: string }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  if (error) return <div className="p-4"><ErrorBox message={error} onRetry={load} /></div>;
+  if (error) return <div className="p-4"><ErrorBox message={error} onRetry={reload} /></div>;
   if (!story) return <div className="grid h-64 place-items-center"><Spinner label={t("Opening story…")} /></div>;
 
   const ch = story.body.chapters[chapter];

@@ -1,16 +1,20 @@
 import type { Metadata, Viewport } from "next";
-import { Noto_Sans_JP, Plus_Jakarta_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import { themeScript } from "@/components/ThemeToggle";
 import { ServiceWorker } from "@/components/ServiceWorker";
+import { AuthRedirect } from "@/components/AuthRedirect";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { getLocale } from "@/lib/i18n/server";
 import { translate } from "@/lib/i18n/core";
 import "./globals.css";
 
-const body = Plus_Jakarta_Sans({ variable: "--font-body", subsets: ["latin"], weight: ["400", "500", "600", "700"] });
-const display = Plus_Jakarta_Sans({ variable: "--font-display", subsets: ["latin"], weight: ["700", "800"] });
-// Japanese glyph fallback (Plus Jakarta Sans has no CJK). Not preloaded: only fetched when JP text renders.
-const jp = Noto_Sans_JP({ variable: "--font-jp", subsets: ["latin"], weight: ["400", "500", "700", "800"], preload: false });
+// Fonts are vendored in ./fonts so builds don't download anything (next/font/google fetches at
+// build time). Plus Jakarta Sans (OFL, see fonts/PlusJakartaSans-OFL.txt) is a variable font: one
+// file covers every weight. It has no Japanese glyphs; those come from the system CJK fonts listed
+// in globals.css, which avoids shipping a multi-megabyte Japanese font to every learner.
+// (next/font options must be literals, hence the repeated path.)
+const body = localFont({ src: "./fonts/PlusJakartaSans-latin-wght.woff2", variable: "--font-body", weight: "200 800", display: "swap" });
+const display = localFont({ src: "./fonts/PlusJakartaSans-latin-wght.woff2", variable: "--font-display", weight: "200 800", display: "swap" });
 
 export async function generateMetadata(): Promise<Metadata> {
   const locale = await getLocale();
@@ -37,13 +41,14 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const locale = await getLocale();
   return (
-    <html lang={locale} suppressHydrationWarning className={`${body.variable} ${display.variable} ${jp.variable}`}>
+    <html lang={locale} suppressHydrationWarning className={`${body.variable} ${display.variable}`}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="min-h-dvh antialiased">
         <LocaleProvider locale={locale}>{children}</LocaleProvider>
         <ServiceWorker />
+        <AuthRedirect />
       </body>
     </html>
   );

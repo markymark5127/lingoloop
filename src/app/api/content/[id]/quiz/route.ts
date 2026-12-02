@@ -2,7 +2,7 @@ import { z } from "zod";
 import { route, requireUser, parseJson, HttpError } from "@/lib/api/http";
 import { supabaseServer } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import type { Question } from "@/lib/content/schemas";
+import { StoredQuizBody } from "@/lib/content/schemas";
 
 const Body = z.object({ chapter: z.number().int().min(0).max(10).optional(), answers: z.array(z.number().int().min(-1).max(3)).min(1).max(4) });
 
@@ -14,7 +14,7 @@ export const POST = route(async (req, ctx: { params: Promise<{ id: string }> }) 
   const db = await supabaseServer();
   const { data: item } = await db.from("content_items").select("id, kind, body").eq("id", id).maybeSingle();
   if (!item) throw new HttpError(404, "Not found");
-  const body = item.body as { questions?: Question[]; chapters?: { questions: Question[] }[] };
+  const body = StoredQuizBody.parse(item.body);
   const qs = item.kind === "video" ? body.questions : body.chapters?.[b.chapter ?? 0]?.questions;
   if (!qs) throw new HttpError(400, "No questions");
   const results = qs.map((q, i) => ({ correct: b.answers[i] === q.answer, answer: q.answer }));

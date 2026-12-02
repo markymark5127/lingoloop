@@ -90,7 +90,7 @@ body {
 }
 
 body {
-  font-family: var(--font-body), var(--font-jp), "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+  font-family: var(--font-body), "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -113,7 +113,7 @@ body::before {
 }
 
 .font-display {
-  font-family: var(--font-display), var(--font-body), var(--font-jp), "Hiragino Sans", system-ui, sans-serif;
+  font-family: var(--font-display), var(--font-body), "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", system-ui, sans-serif;
   letter-spacing: -0.018em;
 }
 :lang(ja) .font-display {

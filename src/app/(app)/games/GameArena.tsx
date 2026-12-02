@@ -1,37 +1,24 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { Feedback, Game, PairCheck } from "@/lib/client/schemas";
+import { GameTypeSchema } from "@/lib/engine/game-schemas";
 import { speak } from "@/lib/client/speech";
 import { useActivityTimer } from "@/lib/client/useActivityTimer";
-import type { GamePayload, GameType } from "@/lib/engine/games";
+import { GAME_TYPES, type GamePayload, type GameType } from "@/lib/engine/games";
 import { Button, Chip, ErrorBox, Spinner } from "@/components/ui";
 import { useT } from "@/lib/i18n/client";
 import { ReadingText } from "@/components/WordTapText";
 import { PitchContour } from "@/components/Pitch";
 import { displayText } from "@/lib/lang";
 import { formatReading, useReadingMode, useTarget } from "@/lib/lang/client";
+import { errorMessage } from "@/lib/errors";
 
 // Feedback stays in the target language too (immersion).
 const CORRECT = { es: "¡Correcto! 🎉", ja: "正解！ 🎉" } as const;
 const ALMOST = { es: "¡Casi! 🤔", ja: "おしい！ 🤔" } as const;
-
-interface Game {
-  id: string;
-  type: GameType;
-  difficulty: number;
-  payload: GamePayload;
-  reason: string;
-  skill: string;
-}
-interface Feedback {
-  correct: boolean;
-  expected: string | Record<string, string>;
-  answerText: string | null;
-  focus: { lemma: string; reading: string | null; emoji: string | null } | null;
-  mastery: { lemma?: string; skill: string; value: number; label: string }[];
-  level: { level: string; change: "up" | "down" | "same"; reason: string };
-}
 
 const TYPE_LABEL: Record<GameType, string> = {
   picture_choice: "Picture pick",
@@ -51,44 +38,38 @@ export function GameArena() {
   const lang = useTarget();
   const params = useSearchParams();
   const [mode, setMode] = useState<"adaptive" | "review">(params.get("mode") === "review" ? "review" : "adaptive");
-  const [type, setType] = useState<GameType | null>((params.get("type") as GameType) || null);
-  const [game, setGame] = useState<Game | null>(null);
+  const [type, setType] = useState<GameType | null>(GameTypeSchema.safeParse(params.get("type")).data ?? null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [answerError, setAnswerError] = useState<string | null>(null);
   const [score, setScore] = useState({ right: 0, total: 0, streak: 0 });
   const started = useRef(0);
 
-  const next = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setFeedback(null);
-    try {
-      const g = await api<Game>("/api/games", { method: "POST", json: { mode, type: type ?? undefined } });
-      setGame(g);
+  const query = useApiQuery(`games:${mode}:${type}`, () => api("/api/games", Game, { method: "POST", json: { mode, type: type ?? undefined } }), {
+    onData: () => {
+      setFeedback(null);
+      setAnswerError(null);
       started.current = Date.now();
-    } catch (e) {
-      setGame(null);
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }, [mode, type]);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch data on mount / when filters change
-    next();
-  }, [next]);
+    },
+  });
+  // A failed load hides the previous game, so it can't be answered twice.
+  const game = query.error ? null : query.data;
+  const loading = query.loading;
+  const error = query.error ?? answerError;
+  function next() {
+    setFeedback(null);
+    setAnswerError(null);
+    query.reload();
+  }
 
   async function answer(response: unknown, extra: Record<string, unknown> = {}) {
     if (!game || feedback) return;
     try {
-      const f = await api<Feedback>(`/api/games/${game.id}/answer`, { method: "POST", json: { response, timeMs: Date.now() - started.current, ...extra } });
+      const f = await api(`/api/games/${game.id}/answer`, Feedback, { method: "POST", json: { response, timeMs: Date.now() - started.current, ...extra } });
       setFeedback(f);
       setScore((s) => ({ right: s.right + (f.correct ? 1 : 0), total: s.total + 1, streak: f.correct ? s.streak + 1 : 0 }));
       if (navigator.vibrate) navigator.vibrate(f.correct ? 30 : [40, 40, 40]);
     } catch (e) {
-      setError((e as Error).message);
+      setAnswerError(errorMessage(e));
     }
   }
 
@@ -110,7 +91,7 @@ export function GameArena() {
       <div className="mb-5 flex gap-2 overflow-x-auto pb-1 no-scrollbar">
         <Chip active={mode === "adaptive" && !type} onClick={() => { setMode("adaptive"); setType(null); }}>✨ {t("Adaptive")}</Chip>
         <Chip active={mode === "review" && !type} onClick={() => { setMode("review"); setType(null); }}>🔁 {t("Review due")}</Chip>
-        {(Object.keys(TYPE_LABEL) as GameType[]).filter((gt) => gt !== "pitch_accent" || lang === "ja").map((gt) => (
+        {GAME_TYPES.filter((gt) => gt !== "pitch_accent" || lang === "ja").map((gt) => (
           <Chip key={gt} active={type === gt} onClick={() => setType(gt)}>{t(TYPE_LABEL[gt])}</Chip>
         ))}
       </div>
@@ -406,9 +387,9 @@ function MemoryMatch({ game, p, feedback, onAnswer }: { game: Game; p: Extract<G
     setFlipped(f);
     if (f.length === 2) {
       setBusy(true);
-      const { match } = await api<{ match: boolean }>(`/api/games/${game.id}/answer`, { method: "POST", json: { checkPair: f } });
+      const { match } = await api(`/api/games/${game.id}/answer`, PairCheck, { method: "POST", json: { checkPair: f } });
       if (match) {
-        const m = [...matched, f as [string, string]];
+        const m: [string, string][] = [...matched, [f[0], f[1]]];
         setMatched(m);
         setFlipped([]);
         setBusy(false);

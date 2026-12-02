@@ -6,7 +6,8 @@
  *
  * Functions take a service-role Supabase client plus a *verified* user id.
  */
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import type { Db, Json, JsonObject, Row } from "@/lib/supabase/types";
 import {
   applyAnswer,
   applyExposure,
@@ -25,6 +26,7 @@ import {
   rankContent,
   type ContentCandidate,
   CEFR_LEVELS,
+  toCefr,
 } from "@/lib/engine";
 import type { WordHint } from "@/lib/ai/types";
 import { toLocale, type Locale } from "@/lib/i18n/core";
@@ -32,69 +34,40 @@ import { langOfText, toTarget, type TargetLang } from "@/lib/lang";
 
 export type Activity = "video" | "story" | "game" | "talk" | "review";
 
-export interface VocabRow {
-  id: string;
-  lemma: string;
-  translation: string;
-  part_of_speech: string;
-  article: string | null;
-  emoji: string | null;
-  cefr: string;
-  forms: string[];
-  example: string | null;
-  example_translation: string | null;
-  language?: string;
-  reading?: string | null;
-  example_reading?: string | null;
-  translation_ja?: string | null;
-  example_translation_ja?: string | null;
-  pitch_accent?: number | null;
-}
+export type VocabRow = Row<"vocabulary_items">;
 
-export interface UserVocabRow {
-  user_id: string;
-  vocab_id: string;
-  saved: boolean;
-  exposures: number;
-  recognition: number;
-  listening: number;
-  production: number;
-  ease: number;
-  interval_days: number;
-  repetitions: number;
-  due_at: string | null;
-  correct_count: number;
-  incorrect_count: number;
-  last_seen_at: string | null;
-  last_reviewed_at: string | null;
-}
+/** A learner's state for one word. `created_at` is absent on rows not yet inserted. */
+export type UserVocabRow = Omit<Row<"user_vocabulary">, "created_at"> & { created_at?: string };
 
-export interface LearningProfile {
-  user_id: string;
-  native_language: string;
-  target_language: string;
-  /** level per target language, e.g. {"es":"A2","ja":"A1"} */
-  levels?: Record<string, string> | null;
+const Levels = z.record(z.string(), z.string());
+
+/** `learning_profiles` with `level` narrowed to a CEFR band and `levels` parsed from JSON. */
+export type LearningProfile = Omit<Row<"learning_profiles">, "level" | "levels"> & {
   level: Cefr;
-  interests: string[];
-  daily_goal_minutes: number;
-  onboarded: boolean;
-  show_translations: boolean;
+  /** level per target language, e.g. {"es":"A2","ja":"A1"} */
+  levels: Record<string, string>;
+};
+
+/** The data of a read, or throw. */
+function must<T>(r: { data: T; error: { message: string } | null }, what: string): NonNullable<T> {
+  if (r.error) throw new Error(`${what}: ${r.error.message}`);
+  if (r.data === null || r.data === undefined) throw new Error(`${what}: no data`);
+  return r.data;
 }
 
-function must<T>(r: { data: T | null; error: { message: string } | null }, what: string): T {
+/** Throw if a write failed. */
+function check(r: { error: { message: string } | null }, what: string): void {
   if (r.error) throw new Error(`${what}: ${r.error.message}`);
-  return r.data as T;
 }
 
 // ------------------------------------------------------------------ vocabulary bank
 const vocabCache = new Map<TargetLang, { at: number; rows: VocabRow[] }>();
 
 /** The dictionary for one target language (cached for a minute). */
-export async function loadVocab(db: SupabaseClient, lang: TargetLang = "es", fresh = false): Promise<VocabRow[]> {
+export async function loadVocab(db: Db, lang: TargetLang = "es", fresh = false): Promise<VocabRow[]> {
   const hit = vocabCache.get(lang);
   if (!fresh && hit && Date.now() - hit.at < 60_000) return hit.rows;
-  const rows = must(await db.from("vocabulary_items").select("*").eq("language", lang).limit(5000), "load vocab") as VocabRow[];
+  const rows = must(await db.from("vocabulary_items").select("*").eq("language", lang).limit(5000), "load vocab");
   vocabCache.set(lang, { at: Date.now(), rows });
   return rows;
 }
@@ -126,30 +99,30 @@ export function toEntry(row: VocabRow, locale: Locale = "en"): VocabEntry {
   };
 }
 
-export async function vocabIdsInText(db: SupabaseClient, text: string, lang: TargetLang = langOfText(text)): Promise<string[]> {
+export async function vocabIdsInText(db: Db, text: string, lang: TargetLang = langOfText(text)): Promise<string[]> {
   const vocab = await loadVocab(db, lang);
   const items = vocab.map((v) => ({ id: v.id, lemma: v.lemma, forms: v.forms }));
   return matchVocab(text, items, buildFormIndex(items));
 }
 
 /** Link content to the vocabulary it contains (introduced = not in learner's known set at creation). */
-export async function linkContentVocabulary(db: SupabaseClient, contentId: string, text: string, focusIds: string[] = [], lang?: TargetLang) {
+export async function linkContentVocabulary(db: Db, contentId: string, text: string, focusIds: string[] = [], lang?: TargetLang) {
   const ids = await vocabIdsInText(db, text, lang);
   if (!ids.length) return [];
   const focus = new Set(focusIds);
   const rows = ids.map((vocab_id) => ({ content_id: contentId, vocab_id, role: focus.has(vocab_id) ? "reinforced" : "introduced" }));
-  must(await db.from("content_vocabulary").upsert(rows, { onConflict: "content_id,vocab_id" }), "link vocab");
+  check(await db.from("content_vocabulary").upsert(rows, { onConflict: "content_id,vocab_id" }), "link vocab");
   return ids;
 }
 
 // ------------------------------------------------------------------ learner state
-export async function getProfile(db: SupabaseClient, userId: string): Promise<LearningProfile> {
-  const p = must(await db.from("learning_profiles").select("*").eq("user_id", userId).single(), "load profile") as LearningProfile;
-  return p;
+export async function getProfile(db: Db, userId: string): Promise<LearningProfile> {
+  const p = must(await db.from("learning_profiles").select("*").eq("user_id", userId).single(), "load profile");
+  return { ...p, level: toCefr(p.level), levels: Levels.safeParse(p.levels).data ?? {} };
 }
 
-export async function loadUserWordRows(db: SupabaseClient, userId: string): Promise<UserVocabRow[]> {
-  return must(await db.from("user_vocabulary").select("*").eq("user_id", userId).limit(10000), "load user vocab") as UserVocabRow[];
+export async function loadUserWordRows(db: Db, userId: string): Promise<UserVocabRow[]> {
+  return must(await db.from("user_vocabulary").select("*").eq("user_id", userId).limit(10000), "load user vocab");
 }
 
 export function toWordState(r: UserVocabRow): UserWordState {
@@ -163,7 +136,7 @@ export function toWordState(r: UserVocabRow): UserWordState {
   };
 }
 
-export async function loadUserWords(db: SupabaseClient, userId: string) {
+export async function loadUserWords(db: Db, userId: string) {
   const rows = await loadUserWordRows(db, userId);
   return new Map(rows.map((r) => [r.vocab_id, toWordState(r)]));
 }
@@ -191,33 +164,33 @@ function blankRow(userId: string, vocabId: string): UserVocabRow {
 /** Drop DB-managed columns so mixed insert/update upserts send a uniform column set. */
 function forUpsert(rows: UserVocabRow[]) {
   return rows.map((r) => {
-    const { created_at: _c, ...rest } = r as UserVocabRow & { created_at?: string };
+    const { created_at: _c, ...rest } = r;
     void _c;
     return rest;
   });
 }
 
-async function rowsFor(db: SupabaseClient, userId: string, vocabIds: string[]) {
+async function rowsFor(db: Db, userId: string, vocabIds: string[]) {
   if (!vocabIds.length) return new Map<string, UserVocabRow>();
   const existing = must(
     await db.from("user_vocabulary").select("*").eq("user_id", userId).in("vocab_id", vocabIds),
     "load rows",
-  ) as UserVocabRow[];
-  const map = new Map(existing.map((r) => [r.vocab_id, r]));
+  );
+  const map = new Map<string, UserVocabRow>(existing.map((r) => [r.vocab_id, r]));
   for (const id of vocabIds) if (!map.has(id)) map.set(id, blankRow(userId, id));
   return map;
 }
 
 export async function logEvent(
-  db: SupabaseClient,
+  db: Db,
   userId: string,
-  e: { activity: Activity; event_type: string; content_id?: string | null; vocab_id?: string | null; skill?: string | null; correct?: boolean | null; seconds?: number; meta?: Record<string, unknown> },
+  e: { activity: Activity; event_type: string; content_id?: string | null; vocab_id?: string | null; skill?: string | null; correct?: boolean | null; seconds?: number; meta?: JsonObject },
 ) {
-  must(await db.from("learning_events").insert({ user_id: userId, seconds: 0, meta: {}, ...e }), "log event");
+  check(await db.from("learning_events").insert({ user_id: userId, seconds: 0, meta: {}, ...e }), "log event");
 }
 
 /** Passive exposure: word appeared in content the learner consumed. Capped — cannot make a word strong. */
-export async function recordExposure(db: SupabaseClient, userId: string, vocabIds: string[], skill: Skill, activity: Activity, contentId?: string) {
+export async function recordExposure(db: Db, userId: string, vocabIds: string[], skill: Skill, activity: Activity, contentId?: string) {
   const unique = [...new Set(vocabIds)];
   const rows = await rowsFor(db, userId, unique);
   const now = new Date().toISOString();
@@ -225,7 +198,7 @@ export async function recordExposure(db: SupabaseClient, userId: string, vocabId
     const s = applyExposure({ recognition: r.recognition, listening: r.listening, production: r.production }, skill);
     return { ...r, ...s, exposures: r.exposures + 1, last_seen_at: now, due_at: r.due_at ?? now };
   });
-  if (updated.length) must(await db.from("user_vocabulary").upsert(forUpsert(updated), { onConflict: "user_id,vocab_id" }), "exposure");
+  if (updated.length) check(await db.from("user_vocabulary").upsert(forUpsert(updated), { onConflict: "user_id,vocab_id" }), "exposure");
   await logEvent(db, userId, { activity, event_type: "exposure", content_id: contentId ?? null, skill, meta: { words: unique.length } });
 }
 
@@ -239,7 +212,7 @@ export interface AnswerInput {
 }
 
 /** Assessed answer: updates the skill estimate and the spaced-review schedule. */
-export async function recordAnswers(db: SupabaseClient, userId: string, answers: AnswerInput[], activity: Activity, contentId?: string | null, meta: Record<string, unknown> = {}) {
+export async function recordAnswers(db: Db, userId: string, answers: AnswerInput[], activity: Activity, contentId?: string | null, meta: JsonObject = {}) {
   if (!answers.length) return [];
   const rows = await rowsFor(db, userId, answers.map((a) => a.vocabId));
   const now = new Date();
@@ -262,8 +235,8 @@ export async function recordAnswers(db: SupabaseClient, userId: string, answers:
     });
   }
   const list = [...rows.values()];
-  must(await db.from("user_vocabulary").upsert(forUpsert(list), { onConflict: "user_id,vocab_id" }), "answers");
-  must(
+  check(await db.from("user_vocabulary").upsert(forUpsert(list), { onConflict: "user_id,vocab_id" }), "answers");
+  check(
     await db.from("learning_events").insert(
       answers.map((a) => ({ user_id: userId, activity, event_type: "answer", content_id: contentId ?? null, vocab_id: a.vocabId, skill: a.skill, correct: a.correct, seconds: 0, meta })),
     ),
@@ -277,7 +250,7 @@ export type EventLangRow = { correct?: boolean | null; vocabulary_items?: { lang
 /** Which target language an answer event belongs to (via its word, else its content). */
 export const eventLanguage = (r: EventLangRow): TargetLang => toTarget(r.vocabulary_items?.language ?? r.content_items?.language ?? "es");
 /** Accuracy over the last `n` assessed answers in one target language. */
-export async function recentAccuracy(db: SupabaseClient, userId: string, n = 40, lang: TargetLang = "es") {
+export async function recentAccuracy(db: Db, userId: string, n = 40, lang: TargetLang = "es") {
   const all = must(
     await db
       .from("learning_events")
@@ -287,15 +260,15 @@ export async function recentAccuracy(db: SupabaseClient, userId: string, n = 40,
       .order("created_at", { ascending: false })
       .limit(n * 4),
     "accuracy",
-  ) as unknown as EventLangRow[];
-  const rows = all.filter((r) => eventLanguage(r) === lang).slice(0, n) as { correct: boolean }[];
+  );
+  const rows = all.filter((r) => eventLanguage(r) === lang).slice(0, n);
   const total = rows.length;
   const correct = rows.filter((r) => r.correct).length;
   return { accuracy: total ? correct / total : 0, total };
 }
 
 /** Re-evaluate the learner's band from performance + retention (never from time spent). */
-export async function reassessLevel(db: SupabaseClient, userId: string) {
+export async function reassessLevel(db: Db, userId: string) {
   const profile = await getProfile(db, userId);
   const lang = targetOf(profile);
   const [words, vocab] = await Promise.all([loadUserWordRows(db, userId), loadVocab(db, lang)]);
@@ -305,14 +278,14 @@ export async function reassessLevel(db: SupabaseClient, userId: string) {
   const decision = suggestLevel({ current: profile.level, strongWords: strong, recentAccuracy: accuracy, recentAnswers: total });
   if (decision.change !== "same") {
     const levels = { ...(profile.levels ?? {}), [lang]: decision.level };
-    must(await db.from("learning_profiles").update({ level: decision.level, levels, updated_at: new Date().toISOString() }).eq("user_id", userId), "level");
+    check(await db.from("learning_profiles").update({ level: decision.level, levels, updated_at: new Date().toISOString() }).eq("user_id", userId), "level");
     await logEvent(db, userId, { activity: "review", event_type: "level_change", meta: { from: profile.level, to: decision.level, reason: decision.reason, language: lang } });
   }
   return decision;
 }
 
 // ------------------------------------------------------------------ personalization
-export async function generationContext(db: SupabaseClient, userId: string, genre?: string, langOverride?: TargetLang) {
+export async function generationContext(db: Db, userId: string, genre?: string, langOverride?: TargetLang) {
   const profile = await getProfile(db, userId);
   const language = langOverride ?? targetOf(profile);
   const [vocab, words] = await Promise.all([loadVocab(db, language), loadUserWords(db, userId)]);
@@ -329,7 +302,7 @@ export async function generationContext(db: SupabaseClient, userId: string, genr
   const known = scored.filter((x) => x.o >= 0.3).map((x) => x.v.lemma);
   // Brand-new learners: lean on the level's core words.
   const levelIdx = CEFR_LEVELS.indexOf(profile.level);
-  const core = vocab.filter((v) => CEFR_LEVELS.indexOf(v.cefr as Cefr) <= levelIdx);
+  const core = vocab.filter((v) => CEFR_LEVELS.indexOf(toCefr(v.cefr)) <= levelIdx);
   const pickedFocus = focus.length ? focus : core.filter((v) => v.part_of_speech === "noun" && v.emoji).sort(() => Math.random() - 0.5).slice(0, 3);
   const hint = (v: VocabRow): WordHint => ({ lemma: v.lemma, reading: v.reading ?? null, translation: v.translation, translation_ja: v.translation_ja ?? null, article: v.article, emoji: v.emoji, pos: v.part_of_speech });
   return {
@@ -356,11 +329,11 @@ export interface RankedContentRow {
   summary: string | null;
   series: string | null;
   series_order: number | null;
-  body: unknown;
+  body: Json;
   source: string;
   created_at: string;
   progress: { position: number; completed: boolean; bookmarked: boolean; liked: boolean; skipped: boolean; quiz_correct: number; quiz_total: number } | null;
-  media: { kind: string; public_url: string | null; duration_ms: number | null; meta: Record<string, unknown> }[];
+  media: { kind: string; public_url: string | null; duration_ms: number | null; meta: Json }[];
   recommendation: { score: number; reasons: string[]; counts: Record<string, number>; newRatio: number };
 }
 
@@ -368,7 +341,7 @@ export interface RankedContentRow {
  * Personalized content list. `userDb` is the RLS-scoped client, so the learner only ever sees
  * content they're allowed to read.
  */
-export async function rankedContent(userDb: SupabaseClient, adminDb: SupabaseClient, userId: string, kind: "video" | "story", genre?: string) {
+export async function rankedContent(userDb: Db, adminDb: Db, userId: string, kind: "video" | "story", genre?: string) {
   const profile = await getProfile(adminDb, userId);
   const lang = targetOf(profile);
   let q = userDb
@@ -379,22 +352,19 @@ export async function rankedContent(userDb: SupabaseClient, adminDb: SupabaseCli
     .eq("status", "ready")
     .limit(200);
   if (genre) q = q.eq("genre", genre);
-  const items = must(await q, "content") as unknown as (Omit<RankedContentRow, "progress" | "media" | "recommendation"> & {
-    media_assets: RankedContentRow["media"];
-    content_vocabulary: { vocab_id: string }[];
-  })[];
+  const items = must(await q, "content");
   const [words, vocab, progressRows] = await Promise.all([
     loadUserWords(adminDb, userId),
     loadVocab(adminDb, lang),
     userDb.from("content_progress").select("*").eq("user_id", userId),
   ]);
-  const progress = new Map(((progressRows.data ?? []) as (RankedContentRow["progress"] & { content_id: string })[]).map((p) => [p.content_id, p]));
+  const progress = new Map((progressRows.data ?? []).map((p) => [p.content_id, p]));
   const lemma = new Map(vocab.map((v) => [v.id, v.lemma]));
   const candidates: ContentCandidate[] = items.map((c) => ({
     id: c.id,
     title: c.title,
     genre: c.genre,
-    cefr: c.cefr as Cefr,
+    cefr: toCefr(c.cefr),
     vocabIds: c.content_vocabulary.map((x) => x.vocab_id),
     completed: progress.get(c.id)?.completed,
     skipped: progress.get(c.id)?.skipped,
@@ -410,7 +380,7 @@ export async function rankedContent(userDb: SupabaseClient, adminDb: SupabaseCli
 }
 
 /** The learner's UI/translation language (their native language). */
-export async function userLocale(db: SupabaseClient, userId: string): Promise<Locale> {
+export async function userLocale(db: Db, userId: string): Promise<Locale> {
   const { data } = await db.from("learning_profiles").select("native_language").eq("user_id", userId).maybeSingle();
   return toLocale(data?.native_language);
 }

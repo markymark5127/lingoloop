@@ -7,6 +7,9 @@ import { translate, type Locale } from "../i18n/core";
 export const CEFR_LEVELS = ["A1", "A2", "B1", "B2", "C1", "C2"] as const;
 export type Cefr = (typeof CEFR_LEVELS)[number];
 
+/** A CEFR band from a database string, or `fallback` when it isn't one. */
+export const toCefr = (s: string | null | undefined, fallback: Cefr = "A1"): Cefr => CEFR_LEVELS.find((l) => l === s) ?? fallback;
+
 /** Strong (well-retained) words needed before being promoted *to* each level. */
 export const STRONG_WORDS_FOR: Record<Cefr, number> = { A1: 0, A2: 40, B1: 150, B2: 400, C1: 900, C2: 1800 };
 export const MIN_ANSWERS_FOR_CHANGE = 20;

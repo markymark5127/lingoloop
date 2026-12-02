@@ -3,8 +3,10 @@
  * generates content with the AI provider, renders videos, uploads media to Supabase Storage and
  * marks content ready. Run: `npm run worker` (long-running) or `npm run worker -- --once`.
  */
+import { z } from "zod";
 import { config as loadEnv } from "dotenv";
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createClient } from "@supabase/supabase-js";
+import type { Database, Db } from "../src/lib/supabase/types";
 import { createProvider } from "../src/lib/ai/factory";
 import { StoryScript, VideoBody, VideoScript, checkTargetText } from "../src/lib/content/schemas";
 import { generationContext, linkContentVocabulary } from "../src/lib/learning/service";
@@ -13,10 +15,11 @@ import { assertImagineConfigured, imagineEnabled, imagineVoice } from "./imagine
 import { toTarget, type TargetLang } from "../src/lib/lang";
 import { annotatePitch } from "../src/lib/pitch/db";
 import { captionProblems } from "../src/lib/content/captions";
+import { errorMessage } from "../src/lib/errors";
 
 loadEnv({ path: ".env.local" });
 
-const db: SupabaseClient = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
+const db: Db = createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
   auth: { persistSession: false },
 });
 const ai = createProvider();
@@ -25,15 +28,17 @@ const once = process.argv.includes("--once");
 // for a new generation. Set SHARE_GENERATED_CONTENT=false to keep generations private.
 const share = process.env.SHARE_GENERATED_CONTENT !== "false";
 
-interface Job {
-  id: string;
-  user_id: string | null;
-  kind: "video" | "story";
-  input: { content_id?: string; genre?: string; language?: string };
-  attempts: number;
-}
+/** A claimed `generation_jobs` row; `input` is jsonb, so it is checked here. */
+const Job = z.object({
+  id: z.string(),
+  user_id: z.string().nullable(),
+  kind: z.enum(["video", "story"]),
+  input: z.object({ content_id: z.string().optional(), genre: z.string().optional(), language: z.string().optional() }),
+  attempts: z.number(),
+});
+type Job = z.infer<typeof Job>;
 
-async function setJob(id: string, patch: Record<string, unknown>) {
+async function setJob(id: string, patch: Database["public"]["Tables"]["generation_jobs"]["Update"]) {
   await db.from("generation_jobs").update(patch).eq("id", id);
 }
 
@@ -97,7 +102,7 @@ async function processJob(job: Job) {
         .select("id")
         .single();
       if (error) throw new Error(error.message);
-      contentId = data.id as string;
+      contentId = data.id;
       await setJob(job.id, { content_id: contentId, progress: 10 });
       await linkContentVocabulary(db, contentId, script.body.scenes.map((s) => s.text).join(" "), focusIds, language);
     }
@@ -116,7 +121,7 @@ async function processJob(job: Job) {
     .single();
   if (error) throw new Error(error.message);
   await linkContentVocabulary(db, data.id, story.body.chapters.flatMap((c) => c.paragraphs.map((p) => p.es)).join(" "), focusIds, language);
-  return data.id as string;
+  return data.id;
 }
 
 async function tick(): Promise<boolean> {
@@ -125,14 +130,21 @@ async function tick(): Promise<boolean> {
     console.error("[worker] claim failed:", error.message);
     return false;
   }
-  const job = (data as Job[] | null)?.[0];
-  if (!job) return false;
+  const row = data?.[0];
+  if (!row) return false;
+  const parsed = Job.safeParse(row);
+  if (!parsed.success) {
+    // Fail it now rather than leave a claimed job stuck in "running".
+    await setJob(row.id, { status: "failed", error: `invalid job row: ${parsed.error.message}`, finished_at: new Date().toISOString() });
+    return true;
+  }
+  const job = parsed.data;
   try {
     const contentId = await processJob(job);
     await setJob(job.id, { status: "succeeded", progress: 100, content_id: contentId, finished_at: new Date().toISOString(), error: null });
     console.log(`[worker] job ${job.id} done -> ${contentId}`);
   } catch (e) {
-    const msg = (e as Error).message;
+    const msg = errorMessage(e);
     console.error(`[worker] job ${job.id} failed:`, msg);
     const retry = job.attempts < 3;
     await setJob(job.id, { status: retry ? "queued" : "failed", error: msg, finished_at: retry ? null : new Date().toISOString() });

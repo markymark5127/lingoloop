@@ -15,15 +15,20 @@ import {
   supportsType,
   rng,
   shuffle,
+  toCefr,
   type BuiltGame,
-  type Cefr,
   type GameType,
 } from "@/lib/engine";
-import type { VideoScript } from "@/lib/content/schemas";
+import { GameTypeSchema } from "@/lib/engine/game-schemas";
+import type { Json } from "@/lib/supabase/types";
 
-type VideoBody = VideoScript["body"];
+/** The part of a stored video body that story challenges use. */
+const SceneEmojis = z.object({ scenes: z.array(z.object({ emoji: z.string().optional() })) });
 /** Scene pictures of a video (each emoji string is one picture). */
-const scenePictures = (b: VideoBody | undefined) => [...new Set((b?.scenes ?? []).map((s) => s.emoji).filter((e): e is string => !!e))];
+const scenePictures = (body: Json) => {
+  const scenes = SceneEmojis.safeParse(body).data?.scenes ?? [];
+  return [...new Set(scenes.map((s) => s.emoji).filter((e): e is string => !!e))];
+};
 const Body = z.object({ type: z.enum(GAME_TYPES).optional(), mode: z.enum(["adaptive", "review"]).default("adaptive") });
 
 /**
@@ -47,10 +52,10 @@ export const POST = route(async (req) => {
   const t = makeT(locale);
   const difficulty = difficultyFor(profile.level, acc.accuracy, acc.total);
   const levelIdx = CEFR_LEVELS.indexOf(profile.level);
-  const pool = vocab.filter((v) => CEFR_LEVELS.indexOf(v.cefr as Cefr) <= levelIdx + 1).map((v) => toEntry(v, locale));
+  const pool = vocab.filter((v) => CEFR_LEVELS.indexOf(toCefr(v.cefr)) <= levelIdx + 1).map((v) => toEntry(v, locale));
   const seed = Date.now() ^ user.id.charCodeAt(0);
   const rand = rng(seed);
-  const recent = (last.data ?? []).map((g) => g.game_type as GameType);
+  const recent = (last.data ?? []).flatMap((g) => GameTypeSchema.safeParse(g.game_type).data ?? []);
 
   let game: BuiltGame | null = null;
   let reason = "";
@@ -63,19 +68,18 @@ export const POST = route(async (req) => {
       .eq("user_id", user.id)
       .eq("completed", true)
       .limit(20);
-    const videos = (watched ?? []).filter((w) => {
-      const c = w.content_items as unknown as { kind: string; language: string } | null;
-      return c?.kind === "video" && c.language === lang;
+    const videos = (watched ?? []).flatMap((w) => {
+      const c = w.content_items;
+      return c?.kind === "video" && c.language === lang ? [{ contentId: w.content_id, title: c.title, body: c.body }] : [];
     });
     if (videos.length) {
       const pick = videos[Math.floor(rand() * videos.length)];
-      const c = pick.content_items as unknown as { title: string; body: VideoBody };
       // Distractor pictures come from other videos in the same language.
-      const { data: others } = await admin.from("content_items").select("body").eq("kind", "video").eq("language", lang).neq("id", pick.content_id).limit(30);
-      const unseen = (others ?? []).flatMap((o) => scenePictures(o.body as VideoBody));
-      const { data: links } = await admin.from("content_vocabulary").select("vocab_id").eq("content_id", pick.content_id);
-      game = buildStoryChallenge(c.title, scenePictures(c.body), unseen, (links ?? []).map((l) => l.vocab_id), rand, lang, difficulty);
-      if (game) reason = t('About "{title}", which you watched', { title: c.title });
+      const { data: others } = await admin.from("content_items").select("body").eq("kind", "video").eq("language", lang).neq("id", pick.contentId).limit(30);
+      const unseen = (others ?? []).flatMap((o) => scenePictures(o.body));
+      const { data: links } = await admin.from("content_vocabulary").select("vocab_id").eq("content_id", pick.contentId);
+      game = buildStoryChallenge(pick.title, scenePictures(pick.body), unseen, (links ?? []).map((l) => l.vocab_id), rand, lang, difficulty);
+      if (game) reason = t('About "{title}", which you watched', { title: pick.title });
     }
     if (!game && b.type === "story_challenge") {
       throw new HttpError(400, t("Watch a video first to unlock story challenges."));
@@ -86,7 +90,8 @@ export const POST = route(async (req) => {
 
   if (!game) {
     // Japanese learners also get pitch-accent practice mixed in.
-    const adaptive = [...gameTypesFor(difficulty), ...(lang === "ja" ? (["pitch_accent"] as GameType[]) : [])];
+    const pitch: GameType[] = lang === "ja" ? ["pitch_accent"] : [];
+    const adaptive = [...gameTypesFor(difficulty), ...pitch];
     const allowed = b.type ? [b.type] : shuffle(adaptive.filter((t) => !recent.slice(0, 1).includes(t)), rand);
     const skill = GAME_SKILL[allowed[0]];
     const eligible = pool.filter((v) => supportsType(allowed[0], v));

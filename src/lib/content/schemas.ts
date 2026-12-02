@@ -70,8 +70,32 @@ export const StoryScript = z.object({
 export type StoryScript = z.infer<typeof StoryScript>;
 
 /** Strip correct answers before sending content to the browser. */
-export function publicQuestions(qs: Question[]) {
+export function publicQuestions(qs: Pick<Question, "q" | "options">[]) {
   return qs.map(({ q, options }) => ({ q, options }));
+}
+
+/**
+ * The quiz parts of a stored content body: a video's `questions`, a story's per-chapter
+ * `questions`. Loose: other body fields (scenes, paragraphs …) pass through untouched, and length
+ * limits aren't re-checked on rows that were validated when they were generated.
+ */
+const StoredQuestion = z.looseObject({ q: z.string(), options: z.array(z.string()), answer: z.number() });
+export const StoredQuizBody = z.looseObject({
+  questions: z.array(StoredQuestion).optional(),
+  chapters: z.array(z.looseObject({ questions: z.array(StoredQuestion) })).optional(),
+});
+
+/**
+ * A content body that is safe to send to the browser: every comprehension answer removed.
+ * Throws (a 500) on a body that doesn't match, rather than risk sending answers.
+ */
+export function publicBody(body: unknown) {
+  const b = StoredQuizBody.parse(body);
+  return {
+    ...b,
+    questions: b.questions && publicQuestions(b.questions),
+    chapters: b.chapters?.map((ch) => ({ ...ch, questions: publicQuestions(ch.questions) })),
+  };
 }
 
 // ----------------------------------------------------------- conversation
@@ -134,3 +158,7 @@ export function checkTargetText(texts: string[], level: string, lang: TargetLang
   if (isJapaneseText(all)) problems.push("Text appears to contain Japanese");
   return { ok: problems.length === 0, problems };
 }
+
+/** `conversation_messages.feedback`: corrections the tutor gave on a learner message. */
+export const MessageFeedback = z.object({ corrections: z.array(Correction) });
+export type MessageFeedback = z.infer<typeof MessageFeedback>;

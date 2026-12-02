@@ -1,7 +1,7 @@
 import { route, requireUser } from "@/lib/api/http";
 import { supabaseServer } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
-import { eventLanguage, getProfile, loadVocab, localizeVocab, rankedContent, targetOf, type EventLangRow } from "@/lib/learning/service";
+import { eventLanguage, getProfile, loadVocab, localizeVocab, rankedContent, targetOf } from "@/lib/learning/service";
 import { makeT, toLocale } from "@/lib/i18n/core";
 import { label, overall, suggestLevel, weakestSkill, type SkillState } from "@/lib/engine";
 
@@ -27,7 +27,7 @@ export const GET = route(async (req) => {
   const t = makeT(locale);
 
   // ---- time
-  const time = { video: 0, story: 0, game: 0, talk: 0 } as Record<string, number>;
+  const time: Record<string, number> = { video: 0, story: 0, game: 0, talk: 0 };
   const dayKey = (iso: string) => new Date(new Date(iso).getTime() - tz * 60000).toISOString().slice(0, 10);
   const perDay = new Map<string, number>();
   for (const r of timeRows.data ?? []) {
@@ -79,7 +79,7 @@ export const GET = route(async (req) => {
   };
 
   // ---- performance
-  const answers = ((answerRows.data ?? []) as unknown as ({ activity: string; skill: string | null; correct: boolean; created_at: string } & EventLangRow)[]).filter((a) => eventLanguage(a) === lang);
+  const answers = (answerRows.data ?? []).filter((a) => eventLanguage(a) === lang);
   const acc = (f: (a: (typeof answers)[number]) => boolean) => {
     const sel = answers.filter(f);
     return { correct: sel.filter((a) => a.correct).length, total: sel.length };

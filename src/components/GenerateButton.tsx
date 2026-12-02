@@ -1,18 +1,12 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client/api";
+import { GenerateResponse, JobStatus, type Job } from "@/lib/client/schemas";
 import { useT } from "@/lib/i18n/client";
 import { Button, ProgressBar } from "./ui";
 import { GENERATION_ENABLED } from "@/lib/features";
+import { errorMessage } from "@/lib/errors";
 
-interface Job {
-  id: string;
-  status: "queued" | "running" | "succeeded" | "failed";
-  progress: number;
-  error: string | null;
-  content_id: string | null;
-}
-type GenerateResponse = { reused: true; contentId: string; title: string } | { reused?: false; job: Job; joined?: boolean };
 
 /**
  * "Make me something new". The server first looks in the shared library for a ready item that
@@ -34,17 +28,17 @@ export function GenerateButton({ kind, genre, label, onReady }: { kind: "video" 
     setError(null);
     setFound(null);
     try {
-      const r = await api<GenerateResponse>("/api/content/generate", { method: "POST", json: { kind, genre } });
+      const r = await api("/api/content/generate", GenerateResponse, { method: "POST", json: { kind, genre } });
       if (r.reused) {
         setFound(r.title);
         setTimeout(() => onReady(r.contentId), 900);
         return;
       }
       const first = r.job;
-      setJob({ ...first, progress: first.progress ?? 0, error: null, content_id: first.content_id ?? null });
+      setJob(first);
       timer.current = setInterval(async () => {
         try {
-          const { job: j } = await api<{ job: Job }>(`/api/generation-jobs/${first.id}`);
+          const { job: j } = await api(`/api/generation-jobs/${first.id}`, JobStatus);
           setJob(j);
           if (j.status === "succeeded" || j.status === "failed") {
             clearInterval(timer.current!);
@@ -57,7 +51,7 @@ export function GenerateButton({ kind, genre, label, onReady }: { kind: "video" 
         }
       }, 2000);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorMessage(e));
     }
   }
 

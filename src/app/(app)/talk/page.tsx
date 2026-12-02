@@ -1,45 +1,30 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { ConversationList, Created } from "@/lib/client/schemas";
 import { ErrorBox, Spinner } from "@/components/ui";
 import { useLocale, useT } from "@/lib/i18n/client";
-
-interface Scenario {
-  id: string;
-  title: string;
-  emoji: string;
-  character: string;
-  goal: string;
-}
-interface Session {
-  id: string;
-  scenario: string;
-  character_name: string;
-  status: string;
-  created_at: string;
-}
+import { errorMessage } from "@/lib/errors";
 
 export default function TalkPage() {
   const router = useRouter();
   const t = useT();
   const locale = useLocale();
-  const [data, setData] = useState<{ scenarios: Scenario[]; sessions: Session[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error: loadError } = useApiQuery("/api/conversations", () => api("/api/conversations", ConversationList));
+  const [startError, setStartError] = useState<string | null>(null);
   const [starting, setStarting] = useState<string | null>(null);
-
-  useEffect(() => {
-    api<{ scenarios: Scenario[]; sessions: Session[] }>("/api/conversations").then(setData, (e) => setError(e.message));
-  }, []);
+  const error = loadError ?? startError;
 
   async function start(id: string) {
     setStarting(id);
     try {
-      const { id: sid } = await api<{ id: string }>("/api/conversations", { method: "POST", json: { scenario: id } });
+      const { id: sid } = await api("/api/conversations", Created, { method: "POST", json: { scenario: id } });
       router.push(`/talk/${sid}`);
     } catch (e) {
-      setError((e as Error).message);
+      setStartError(errorMessage(e));
       setStarting(null);
     }
   }

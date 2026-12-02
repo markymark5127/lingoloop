@@ -3,25 +3,14 @@ import { useState } from "react";
 import { alignReading, tokenize } from "@/lib/engine/text";
 import { isJapaneseText, kanaToRomaji } from "@/lib/lang";
 import { formatReading, useReadingMode, type ReadingMode } from "@/lib/lang/client";
-import { api } from "@/lib/client/api";
+import { api, apiSend } from "@/lib/client/api";
+import { Lookup } from "@/lib/client/schemas";
 import { speak } from "@/lib/client/speech";
 import { useT } from "@/lib/i18n/client";
 import { PitchContour, PitchKana } from "@/components/Pitch";
 import { accentName, morae, pitchPattern } from "@/lib/pitch";
+import { errorMessage } from "@/lib/errors";
 
-interface Lookup {
-  found: boolean;
-  source?: "dictionary" | "ai";
-  vocabId?: string | null;
-  lemma?: string;
-  reading?: string | null;
-  translation?: string;
-  partOfSpeech?: string;
-  emoji?: string | null;
-  example?: string;
-  /** Japanese: dictionary pitch accent(s), most common first */
-  pitch?: { reading: string; accents: number[] } | null;
-}
 
 /**
  * Renders target-language text where every word can be tapped for its meaning and saved.
@@ -78,16 +67,16 @@ export function WordTapText({
     onLookup?.();
     setOpen({ word });
     try {
-      const data = await api<Lookup>(`/api/vocabulary/lookup?w=${encodeURIComponent(word)}&s=${encodeURIComponent(text)}`);
+      const data = await api(`/api/vocabulary/lookup?w=${encodeURIComponent(word)}&s=${encodeURIComponent(text)}`, Lookup);
       setOpen({ word, data });
     } catch (e) {
-      setOpen({ word, error: (e as Error).message });
+      setOpen({ word, error: errorMessage(e) });
     }
   }
 
   async function save(d: Lookup) {
     const key = d.vocabId ?? d.lemma!;
-    await api("/api/vocabulary/save", { method: "POST", json: d.vocabId ? { vocabId: d.vocabId } : { lemma: d.lemma, translation: d.translation, partOfSpeech: d.partOfSpeech, ...(d.reading ? { reading: d.reading } : {}) } });
+    await apiSend("/api/vocabulary/save", { method: "POST", json: d.vocabId ? { vocabId: d.vocabId } : { lemma: d.lemma, translation: d.translation, partOfSpeech: d.partOfSpeech, ...(d.reading ? { reading: d.reading } : {}) } });
     setSaved((s) => ({ ...s, [key]: true }));
   }
 

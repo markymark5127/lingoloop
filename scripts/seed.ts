@@ -8,6 +8,7 @@
  */
 import { config } from "dotenv";
 import { createClient } from "@supabase/supabase-js";
+import type { Database } from "../src/lib/supabase/types";
 import { STARTER_VOCAB } from "../src/lib/content/starter-vocab";
 import { STARTER_VOCAB_JA } from "../src/lib/content/starter-vocab-ja";
 import { STARTER_STORIES, STARTER_VIDEOS, type StarterStory, type StarterVideo } from "../src/lib/content/starter-content";
@@ -21,7 +22,7 @@ import { linkContentVocabulary, loadVocab } from "../src/lib/learning/service";
 config({ path: ".env.local" });
 config();
 
-const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
+const db = createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
 
 const missing = new Set<string>();
 function ja(en: string) {
@@ -30,8 +31,8 @@ function ja(en: string) {
   return v;
 }
 function jaQuestion(q: Question): Question {
-  const options_ja = q.options.map((o) => ja(o));
-  return { ...q, q_ja: ja(q.q), options_ja: options_ja.every(Boolean) ? (options_ja as string[]) : undefined };
+  const options_ja = q.options.map((o) => ja(o)).filter((o): o is string => !!o);
+  return { ...q, q_ja: ja(q.q), options_ja: options_ja.length === q.options.length ? options_ja : undefined };
 }
 function storyWithJa(body: StoryBody, summary: string): StoryBody {
   return {
@@ -92,7 +93,7 @@ async function seedContent(
     const fresh = videoBody(VideoBody.parse(v.body), v.summary);
     const { data: existing } = await db.from("content_items").select("id, body").eq("language", language).eq("kind", "video").eq("title", v.title).eq("source", "starter").maybeSingle();
     if (existing) {
-      const old = existing.body as VideoBody | null;
+      const old = VideoBody.safeParse(existing.body).data;
       const sameScript = JSON.stringify(old?.scenes.map((x) => x.text)) === JSON.stringify(fresh.scenes.map((x) => x.text));
       if (sameScript) {
         // Keep worker-computed caption timings.

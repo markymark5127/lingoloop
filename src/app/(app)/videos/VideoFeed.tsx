@@ -1,10 +1,12 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { api } from "@/lib/client/api";
+import { api, apiSend } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { VideoList, type VideoItem } from "@/lib/client/schemas";
 import { useActivityTimer } from "@/lib/client/useActivityTimer";
 import { WordTapText } from "@/components/WordTapText";
-import { Quiz, type PublicQuestion } from "@/components/Quiz";
+import { Quiz } from "@/components/Quiz";
 import { GenerateButton } from "@/components/GenerateButton";
 import { Chip, EmptyState, ErrorBox, Spinner } from "@/components/ui";
 import { useT } from "@/lib/i18n/client";
@@ -14,27 +16,6 @@ import { GENERATION_ENABLED } from "@/lib/features";
 
 const WHAT_HAPPENED = { es: "¿Qué pasó?", ja: "どんな話でしたか？" } as const;
 
-interface Scene {
-  text: string;
-  reading?: string;
-  /** Japanese: pitch accent per word (from the pitch dictionary, added when the video was rendered) */
-  pitch?: (number | null)[];
-  translation: string;
-  emoji: string;
-}
-interface VideoItem {
-  id: string;
-  title: string;
-  genre: string;
-  cefr: string;
-  summary: string | null;
-  source: string;
-  body: { scenes: Scene[]; questions: PublicQuestion[]; timings?: { start: number; end: number }[] };
-  media: { kind: string; public_url: string | null; duration_ms: number | null }[];
-  progress: { liked: boolean; bookmarked: boolean; completed: boolean } | null;
-  recommendation: { reasons: string[] };
-}
-
 const GENRES = ["comedy", "mystery", "sci-fi", "travel", "food", "everyday"];
 
 export function VideoFeed() {
@@ -42,33 +23,27 @@ export function VideoFeed() {
   useActivityTimer("video");
   const params = useSearchParams();
   const router = useRouter();
-  const [items, setItems] = useState<VideoItem[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [genre, setGenre] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const q = new URLSearchParams({ kind: "video" });
-      if (genre) q.set("genre", genre);
-      const { items } = await api<{ items: VideoItem[] }>(`/api/content?${q}`);
-      const start = params.get("start");
+  const q = new URLSearchParams({ kind: "video", ...(genre ? { genre } : {}) });
+  const start = params.get("start");
+  const { data: items, error, reload } = useApiQuery(
+    `/api/content?${q}#${start}`,
+    async () => {
+      const { items } = await api(`/api/content?${q}`, VideoList);
       const ready = items.filter((i) => i.media.some((m) => m.kind === "video"));
       if (start) ready.sort((a, b) => Number(b.id === start) - Number(a.id === start));
-      setItems(ready);
-      setActive(0);
-      scroller.current?.scrollTo({ top: 0 });
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [genre, params]);
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch data on mount / when filters change
-    load();
-  }, [load]);
+      return ready;
+    },
+    {
+      onData: () => {
+        setActive(0);
+        scroller.current?.scrollTo({ top: 0 });
+      },
+    },
+  );
 
   // Track which card is on screen.
   useEffect(() => {
@@ -76,7 +51,7 @@ export function VideoFeed() {
     if (!root || !items) return;
     const obs = new IntersectionObserver(
       (entries) => {
-        for (const e of entries) if (e.isIntersecting) setActive(Number((e.target as HTMLElement).dataset.index));
+        for (const e of entries) if (e.isIntersecting && e.target instanceof HTMLElement) setActive(Number(e.target.dataset.index));
       },
       { root, threshold: 0.6 },
     );
@@ -101,7 +76,7 @@ export function VideoFeed() {
 
       {error && (
         <div className="absolute inset-x-4 top-20 z-30">
-          <ErrorBox message={error} onRetry={load} />
+          <ErrorBox message={error} onRetry={reload} />
         </div>
       )}
       {!items && !error && (
@@ -169,7 +144,7 @@ function VideoCard({ item, active, onNext }: { item: VideoItem; active: boolean;
   const scene = sceneIdx >= 0 ? item.body.scenes[sceneIdx] : null;
   const speaking = sceneIdx >= 0 && t * 1000 <= timings[sceneIdx].end;
 
-  const progress = useCallback((patch: Record<string, boolean>) => api(`/api/content/${item.id}/progress`, { method: "POST", json: patch }).catch(() => {}), [item.id]);
+  const progress = useCallback((patch: Record<string, boolean>) => apiSend(`/api/content/${item.id}/progress`, { method: "POST", json: patch }).catch(() => {}), [item.id]);
 
   /**
    * Start playback. Browsers (especially on phones) often block autoplay with sound until the user

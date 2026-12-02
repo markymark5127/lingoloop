@@ -1,25 +1,21 @@
 "use client";
 import { useState } from "react";
 import { api } from "@/lib/client/api";
+import { QuizResult, type PublicQuestion } from "@/lib/client/schemas";
 import { Button } from "./ui";
 import { useT } from "@/lib/i18n/client";
-
-export interface PublicQuestion {
-  q: string;
-  options: string[];
-}
 
 /** Comprehension questions; graded by the server. */
 export function Quiz({ contentId, chapter, questions, onDone }: { contentId: string; chapter?: number; questions: PublicQuestion[]; onDone?: (correct: number, total: number) => void }) {
   const t = useT();
   const [answers, setAnswers] = useState<number[]>(questions.map(() => -1));
-  const [result, setResult] = useState<{ results: { correct: boolean; answer: number }[]; correct: number; total: number } | null>(null);
+  const [result, setResult] = useState<QuizResult | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function submit() {
     setLoading(true);
     try {
-      const r = await api<typeof result & object>(`/api/content/${contentId}/quiz`, { method: "POST", json: { chapter, answers } });
+      const r = await api(`/api/content/${contentId}/quiz`, QuizResult, { method: "POST", json: { chapter, answers } });
       setResult(r);
       onDone?.(r.correct, r.total);
     } finally {

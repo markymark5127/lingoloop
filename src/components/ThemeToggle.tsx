@@ -1,16 +1,22 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 import { Moon, Sun } from "lucide-react";
 import { useT } from "@/lib/i18n/client";
 
+/** The theme is the `dark` class on <html> (set before paint by `themeScript`); watch it for changes. */
+function subscribe(onChange: () => void) {
+  const obs = new MutationObserver(onChange);
+  obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  return () => obs.disconnect();
+}
+const isDark = () => document.documentElement.classList.contains("dark");
+
 export function ThemeToggle() {
   const t = useT();
-  const [dark, setDark] = useState<boolean | null>(null);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- read theme applied by the pre-paint script
-  useEffect(() => setDark(document.documentElement.classList.contains("dark")), []);
+  // The server can't know the theme: render the light icon there, then the real one after hydration.
+  const dark = useSyncExternalStore(subscribe, isDark, () => false);
   function toggle() {
     const next = !dark;
-    setDark(next);
     document.documentElement.classList.toggle("dark", next);
     try {
       localStorage.setItem("theme", next ? "dark" : "light");

@@ -22,7 +22,7 @@ export const GET = route(async () => {
   if (error) throw error;
   return {
     due: (data ?? []).map((r) => {
-      const v = localizeVocab({ example_translation: null, ...(r.vocabulary_items as unknown as { lemma: string; reading: string | null; translation: string; translation_ja: string | null; emoji: string | null }) }, locale);
+      const v = localizeVocab({ example_translation: null, ...r.vocabulary_items }, locale);
       const o = overall(r);
       return { vocabId: r.vocab_id, lemma: v.lemma, reading: v.reading, translation: v.translation, emoji: v.emoji, saved: r.saved, dueAt: r.due_at, mastery: o, label: label(o) };
     }),

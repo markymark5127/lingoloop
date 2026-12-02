@@ -540,34 +540,29 @@ export function validate(game: Pick<BuiltGame, "type" | "payload" | "answer" | "
     case "picture_choice":
     case "drag_drop":
     case "audio_match": {
-      const r = response as { optionId?: string };
-      const correct = r.optionId === a.optionId;
+      const correct = "optionId" in response && response.optionId === a.optionId;
       const perVocab = [{ vocabId: a.optionId, correct }];
       return { correct, expected: a.optionId, perVocab };
     }
     case "sentence_builder": {
-      const r = response as { tokenIds?: string[] };
-      const p = game.payload as Extract<GamePayload, { type: "sentence_builder" }>;
-      const byId = new Map(p.tokens.map((t) => [t.id, t.text]));
-      const built = (r.tokenIds ?? []).map((id) => byId.get(id) ?? "").join(" ");
+      const tokens = game.payload.type === "sentence_builder" ? game.payload.tokens : [];
+      const byId = new Map(tokens.map((t) => [t.id, t.text]));
+      const built = ("tokenIds" in response ? response.tokenIds : []).map((id) => byId.get(id) ?? "").join(" ");
       // Decoy tiles must be left out; the built sentence has to match exactly.
       const correct = answersMatch(built, a.sentence);
       return { correct, expected: a.sentence, perVocab: [{ vocabId: focusId, correct }] };
     }
     case "fill_blank": {
-      const r = response as { word?: string };
-      const correct = answersMatch(r.word ?? "", a.word);
+      const correct = answersMatch("word" in response ? response.word : "", a.word);
       return { correct, expected: a.word, perVocab: [{ vocabId: focusId, correct }] };
     }
     case "story_challenge":
     case "pitch_accent": {
-      const r = response as { index?: number };
-      const correct = r.index === a.index;
+      const correct = "index" in response && response.index === a.index;
       return { correct, expected: String(a.index), perVocab: game.vocabIds.slice(0, 3).map((vocabId) => ({ vocabId, correct })) };
     }
     case "memory_match": {
-      const r = response as { pairs?: [string, string][] };
-      const pairs = r.pairs ?? [];
+      const pairs = "pairs" in response ? response.pairs : [];
       const needed = Object.keys(a.pairs).length / 2;
       const ok = pairs.filter(([x, y]) => a.pairs[x] === y);
       const correct = ok.length === needed && pairs.length === needed;

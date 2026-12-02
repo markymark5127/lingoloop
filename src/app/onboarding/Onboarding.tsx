@@ -1,11 +1,12 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "@/lib/client/api";
+import { apiSend } from "@/lib/client/api";
 import { Button } from "@/components/ui";
 import { useLocale, useSetLocale, useT } from "@/lib/i18n/client";
 import type { Locale } from "@/lib/i18n/core";
 import { TARGET_INFO, allowedTargets, type TargetLang } from "@/lib/lang";
+import { errorMessage } from "@/lib/errors";
 
 const LEVELS = [
   { id: "A1", title: "Just starting", text: "I know a few words like hola and gracias.", textJa: "I know a few words like こんにちは and ありがとう." },
@@ -49,11 +50,11 @@ export function Onboarding({ defaultName }: { defaultName: string }) {
     setLoading(true);
     setError(null);
     try {
-      await api("/api/onboarding", { method: "POST", json: { displayName: name || undefined, nativeLanguage: native, targetLanguage: learning, level, interests, dailyGoalMinutes: goal } });
+      await apiSend("/api/onboarding", { method: "POST", json: { displayName: name || undefined, nativeLanguage: native, targetLanguage: learning, level, interests, dailyGoalMinutes: goal } });
       router.replace("/home");
       router.refresh();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorMessage(e));
       setLoading(false);
     }
   }

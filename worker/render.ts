@@ -18,11 +18,12 @@ import path from "node:path";
 import { chromium, type Browser } from "@playwright/test";
 import type { VideoBody } from "../src/lib/content/schemas";
 import type { AIProvider } from "../src/lib/ai/types";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Db } from "../src/lib/supabase/types";
 import { cachedSpeak } from "../src/lib/ai/tts-cache";
 import { TARGET_INFO, collapse, displayText, type TargetLang } from "../src/lib/lang";
 import { generateCleanClip, imagineEnabled, imagineVoice, planShots, speakingSeconds, type CleanClip, type SpeechCheck } from "./imagine";
 import { buildVtt, captionMatch, captionMatchMin } from "../src/lib/content/captions";
+import { errorMessage } from "../src/lib/errors";
 
 const run = promisify(execFile);
 const W = 1080;
@@ -100,7 +101,7 @@ async function probeDuration(file: string) {
   return parseFloat(stdout.trim());
 }
 
-async function narrate(ai: AIProvider, scene: { text: string; reading?: string }, lang: TargetLang, outBase: string, db?: SupabaseClient): Promise<string> {
+async function narrate(ai: AIProvider, scene: { text: string; reading?: string }, lang: TargetLang, outBase: string, db?: Db): Promise<string> {
   const text = displayText(scene.text);
   try {
     // Reuse narration across videos/users: the same sentence is only ever synthesized once.
@@ -111,7 +112,7 @@ async function narrate(ai: AIProvider, scene: { text: string; reading?: string }
       return f;
     }
   } catch (e) {
-    console.warn("[render] AI TTS failed, falling back to espeak-ng:", (e as Error).message);
+    console.warn("[render] AI TTS failed, falling back to espeak-ng:", errorMessage(e));
   }
   const f = outBase + ".wav";
   // espeak-ng can't read kanji reliably, so Japanese is narrated from its kana reading.
@@ -136,7 +137,7 @@ async function checkSpeech(ai: AIProvider, file: string, scene: { text: string; 
 }
 
 /** Per-scene caption quality, stored with the video's media metadata. */
-export interface CaptionQa {
+export type CaptionQa = {
   scene: number;
   /** spoken-vs-caption similarity (on-camera speech only) */
   speechScore?: number;
@@ -146,7 +147,7 @@ export interface CaptionQa {
   /** burned-in text the app's caption box may not cover */
   overlay?: { where?: string; text?: string };
   attempts?: number;
-}
+};
 
 const qaFor = (scene: number, c: CleanClip, revoiced = false): CaptionQa => ({
   scene,
@@ -167,7 +168,7 @@ export interface RenderResult {
   captions: CaptionQa[];
 }
 
-export async function renderVideo(ai: AIProvider, title: string, body: VideoBody, onProgress?: (p: number) => Promise<void>, db?: SupabaseClient, lang: TargetLang = "es", genre?: string): Promise<RenderResult> {
+export async function renderVideo(ai: AIProvider, title: string, body: VideoBody, onProgress?: (p: number) => Promise<void>, db?: Db, lang: TargetLang = "es", genre?: string): Promise<RenderResult> {
   const dir = await mkdtemp(path.join(tmpdir(), "lingoloop-"));
   try {
     const clips: string[] = [];

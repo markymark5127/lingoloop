@@ -1,7 +1,9 @@
 "use client";
 import Link from "next/link";
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { Conversation as ConversationData, Ended, Exchange, type Message } from "@/lib/client/schemas";
 import { browserRecognitionAvailable, createRecognizer, recordAndTranscribe, speak, stopSpeaking } from "@/lib/client/speech";
 import { useActivityTimer } from "@/lib/client/useActivityTimer";
 import { ReadingText, WordTapText } from "@/components/WordTapText";
@@ -12,28 +14,13 @@ const PLACEHOLDER = { es: "Escribe en español…", ja: "日本語で書いて�
 import { Button, ErrorBox, Spinner } from "@/components/ui";
 import type { ConversationSummary } from "@/lib/content/schemas";
 import { useT } from "@/lib/i18n/client";
-
-interface Message {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  reading?: string | null;
-  translation?: string | null;
-  via_voice?: boolean;
-}
-interface Data {
-  session: { id: string; status: string; level: string; summary: ConversationSummary | null };
-  scenario: { title: string; emoji: string; character: string; goal: string };
-  messages: Message[];
-  aiMode: "openai" | "offline";
-}
+import { errorMessage } from "@/lib/errors";
 
 export default function Conversation({ params }: { params: Promise<{ id: string }> }) {
   const t = useT();
   const lang = useTarget();
   const { id } = use(params);
   useActivityTimer("talk");
-  const [data, setData] = useState<Data | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -48,21 +35,13 @@ export default function Conversation({ params }: { params: Promise<{ id: string 
   const recognizer = useRef<ReturnType<typeof createRecognizer>>(null);
   const abortRec = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const d = await api<Data>(`/api/conversations/${id}`);
-      setData(d);
+  const { data, error: loadError } = useApiQuery(`/api/conversations/${id}`, () => api(`/api/conversations/${id}`, ConversationData), {
+    onData: (d) => {
       setMessages(d.messages);
       setSummary(d.session.summary);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [id]);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch data on mount / when filters change
-    load();
-    return () => stopSpeaking();
-  }, [load]);
+    },
+  });
+  useEffect(() => () => stopSpeaking(), []);
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, summary]);
@@ -76,13 +55,13 @@ export default function Conversation({ params }: { params: Promise<{ id: string 
     const temp: Message = { id: `tmp-${Date.now()}`, role: "user", content, via_voice: usedVoice.current };
     setMessages((m) => [...m, temp]);
     try {
-      const r = await api<{ userMessage: Message; reply: Message }>(`/api/conversations/${id}/messages`, { method: "POST", json: { content, viaVoice: usedVoice.current } });
+      const r = await api(`/api/conversations/${id}/messages`, Exchange, { method: "POST", json: { content, viaVoice: usedVoice.current } });
       setMessages((m) => [...m.filter((x) => x.id !== temp.id), r.userMessage, r.reply]);
       if (voiceOut) speak(r.reply.content);
     } catch (e) {
       setMessages((m) => m.filter((x) => x.id !== temp.id));
       setInput(content);
-      setError((e as Error).message);
+      setError(errorMessage(e));
     } finally {
       usedVoice.current = false;
       setSending(false);
@@ -111,7 +90,7 @@ export default function Conversation({ params }: { params: Promise<{ id: string 
         if (text) send(text);
       } catch (e) {
         setListening(false);
-        setError((e as Error).message);
+        setError(errorMessage(e));
       }
       return;
     }
@@ -133,16 +112,16 @@ export default function Conversation({ params }: { params: Promise<{ id: string 
   async function end() {
     setEnding(true);
     try {
-      const { summary } = await api<{ summary: ConversationSummary }>(`/api/conversations/${id}/end`, { method: "POST" });
+      const { summary } = await api(`/api/conversations/${id}/end`, Ended, { method: "POST" });
       setSummary(summary);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorMessage(e));
     } finally {
       setEnding(false);
     }
   }
 
-  if (!data) return <div className="grid h-64 place-items-center">{error ? <ErrorBox message={error} /> : <Spinner label={t("Joining conversation…")} />}</div>;
+  if (!data) return <div className="grid h-64 place-items-center">{loadError || error ? <ErrorBox message={loadError ?? error ?? ""} /> : <Spinner label={t("Joining conversation…")} />}</div>;
   const ended = !!summary || data.session.status === "ended";
 
   return (

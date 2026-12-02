@@ -1,25 +1,12 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { ProgressReport } from "@/lib/client/schemas";
 import { Card, ErrorBox, ProgressBar, Spinner } from "@/components/ui";
 import { useLocale, useT } from "@/lib/i18n/client";
 
-interface Progress {
-  level: string;
-  levelDecision: { level: string; change: string; reason: string };
-  dailyGoalMinutes: number;
-  todayMinutes: number;
-  streak: number;
-  time: { totalMinutes: number; byActivity: Record<string, number> };
-  history: { date: string; minutes: number }[];
-  vocabulary: {
-    counts: { seen: number; strong: number; developing: number; needsPractice: number; due: number; saved: number };
-    words: { vocabId: string; lemma: string; translation: string; emoji: string | null; label: string; mastery: number; due: boolean; saved: boolean; skills: Record<string, string> }[];
-  };
-  performance: { comprehension: { correct: number; total: number }; games: { correct: number; total: number }; skills: { reading: number; listening: number; speaking: number } };
-  recommendations: { title: string; detail: string; href: string }[];
-}
 
 const ACT = [
   { k: "video", label: "Watching", icon: "🎬", color: "bg-accent" },
@@ -38,16 +25,10 @@ const pct = (a: { correct: number; total: number }) => (a.total ? Math.round((a.
 export default function ProgressPage() {
   const t = useT();
   const locale = useLocale();
-  const [p, setP] = useState<Progress | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "due" | "saved">("all");
+  const { data: p, error, reload } = useApiQuery("/api/progress", () => api(`/api/progress?tz=${new Date().getTimezoneOffset()}`, ProgressReport));
 
-  const load = useCallback(() => {
-    api<Progress>(`/api/progress?tz=${new Date().getTimezoneOffset()}`).then(setP, (e) => setError(e.message));
-  }, []);
-  useEffect(load, [load]);
-
-  if (error) return <div className="p-4"><ErrorBox message={error} onRetry={load} /></div>;
+  if (error) return <div className="p-4"><ErrorBox message={error} onRetry={reload} /></div>;
   if (!p) return <div className="grid h-64 place-items-center"><Spinner label={t("Crunching your progress…")} /></div>;
 
   const goalPct = Math.min(100, (p.todayMinutes / p.dailyGoalMinutes) * 100);

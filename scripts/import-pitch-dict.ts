@@ -14,6 +14,7 @@
 import { config } from "dotenv";
 import { readFile } from "node:fs/promises";
 import { createClient } from "@supabase/supabase-js";
+import type { Database } from "../src/lib/supabase/types";
 import { PitchDict, parseKanjiumLine, type PitchEntry } from "../src/lib/pitch";
 
 config({ path: ".env.local" });
@@ -21,7 +22,7 @@ config();
 
 const SOURCE = "https://raw.githubusercontent.com/mifunetoshiro/kanjium/master/data/source_files/raw/accents.txt";
 const file = process.argv.find((a) => a.startsWith("--file="))?.slice("--file=".length);
-const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
+const db = createClient<Database>(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { persistSession: false } });
 
 async function source(): Promise<string> {
   if (file) return readFile(file, "utf8");

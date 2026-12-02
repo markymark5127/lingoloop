@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { supabaseBrowser } from "@/lib/supabase/browser";
 import { Button } from "./ui";
 import { useLocale, useT } from "@/lib/i18n/client";
+import { errorMessage } from "@/lib/errors";
 
 export function Field({ label, ...props }: React.InputHTMLAttributes<HTMLInputElement> & { label: string }) {
   return (
@@ -52,7 +53,7 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
       }
       router.refresh();
     } catch (err) {
-      setError(t((err as Error).message));
+      setError(t(errorMessage(err)));
     } finally {
       setLoading(false);
     }
