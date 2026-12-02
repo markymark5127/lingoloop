@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Noto_Sans_JP, Plus_Jakarta_Sans } from "next/font/google";
 import { themeScript } from "@/components/ThemeToggle";
 import { ServiceWorker } from "@/components/ServiceWorker";
+import { AuthRedirect } from "@/components/AuthRedirect";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { getLocale } from "@/lib/i18n/server";
 import { translate } from "@/lib/i18n/core";
@@ -44,6 +45,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
       <body className="min-h-dvh antialiased">
         <LocaleProvider locale={locale}>{children}</LocaleProvider>
         <ServiceWorker />
+        <AuthRedirect />
       </body>
     </html>
   );

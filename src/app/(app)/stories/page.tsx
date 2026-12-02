@@ -1,26 +1,15 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { StoryList, type StoryItem } from "@/lib/client/schemas";
 import { useActivityTimer } from "@/lib/client/useActivityTimer";
 import { GenerateButton } from "@/components/GenerateButton";
 import { Chip, EmptyState, ErrorBox, Spinner } from "@/components/ui";
 import { useT } from "@/lib/i18n/client";
 
-interface StoryItem {
-  id: string;
-  title: string;
-  genre: string;
-  cefr: string;
-  summary: string | null;
-  series: string | null;
-  series_order: number | null;
-  source: string;
-  body: { chapters: { title: string }[] };
-  progress: { position: number; completed: boolean; bookmarked: boolean } | null;
-  recommendation: { reasons: string[]; counts: Record<string, number> };
-}
 
 const GENRE_ICON: Record<string, string> = { mystery: "🕵️", "sci-fi": "🚀", travel: "✈️", comedy: "😂", romance: "💘", food: "🌮", everyday: "☕", adventure: "🗺️" };
 const GENRES = ["mystery", "sci-fi", "travel", "comedy", "everyday"];
@@ -29,24 +18,10 @@ export default function StoriesPage() {
   useActivityTimer("story");
   const router = useRouter();
   const t = useT();
-  const [items, setItems] = useState<StoryItem[] | null>(null);
   const [genre, setGenre] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const q = new URLSearchParams({ kind: "story" });
-      if (genre) q.set("genre", genre);
-      setItems((await api<{ items: StoryItem[] }>(`/api/content?${q}`)).items);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [genre]);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch data on mount / when filters change
-    load();
-  }, [load]);
+  const q = new URLSearchParams({ kind: "story", ...(genre ? { genre } : {}) });
+  const { data, error, reload } = useApiQuery(`/api/content?${q}`, () => api(`/api/content?${q}`, StoryList));
+  const items = data?.items;
 
   const continuing = items?.filter((s) => s.progress && !s.progress.completed && (s.progress.position > 0 || s.progress.bookmarked)) ?? [];
   const rest = items?.filter((s) => !continuing.includes(s)) ?? [];
@@ -68,7 +43,7 @@ export default function StoriesPage() {
           </Chip>
         ))}
       </div>
-      {error && <ErrorBox message={error} onRetry={load} />}
+      {error && <ErrorBox message={error} onRetry={reload} />}
       {!items && !error && <Spinner label={t("Loading stories…")} />}
       {items?.length === 0 && <EmptyState emoji="📚" title={t("No stories in this genre yet")}>{t("Generate one written just for you.")}</EmptyState>}
 

@@ -125,15 +125,22 @@ type Recognition = {
   onend: (() => void) | null;
 };
 
+// The Web Speech recognition API isn't in TypeScript's DOM types yet, and Chrome/Safari only ship
+// the prefixed constructor.
+declare global {
+  interface Window {
+    SpeechRecognition?: new () => Recognition;
+    webkitSpeechRecognition?: new () => Recognition;
+  }
+}
+
 export function browserRecognitionAvailable() {
   if (typeof window === "undefined") return false;
-  const w = window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
-  return !!(w.SpeechRecognition || w.webkitSpeechRecognition);
+  return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
 
 export function createRecognizer(onText: (text: string, final: boolean) => void, onEnd: (error?: string) => void) {
-  const w = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
-  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
   if (!Ctor) return null;
   const r = new Ctor();
   r.lang = TARGET_INFO[target].bcp47;

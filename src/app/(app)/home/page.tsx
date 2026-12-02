@@ -1,34 +1,17 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowUpRight, Flame, Play, Sparkles } from "lucide-react";
 import { api } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { Me, ProgressReport, StoryList, VideoList, type StoryItem, type VideoItem } from "@/lib/client/schemas";
 import { ErrorBox, Spinner } from "@/components/ui";
 import { useLocale, useT } from "@/lib/i18n/client";
 import type { T } from "@/lib/i18n/core";
 import { useTarget } from "@/lib/lang/client";
 import type { TargetLang } from "@/lib/lang";
 
-interface ContentItem {
-  id: string;
-  title: string;
-  genre: string;
-  summary: string | null;
-  body: { scenes?: unknown[]; chapters?: { paragraphs: { es: string }[] }[] };
-  media: { kind: string; public_url: string | null; duration_ms: number | null }[];
-  progress: { position: number; completed: boolean; bookmarked: boolean } | null;
-  recommendation: { reasons: string[] };
-}
-interface ProgressData {
-  dailyGoalMinutes: number;
-  todayMinutes: number;
-  streak: number;
-  vocabulary: { counts: { due: number; seen: number; strong: number } };
-  recommendations: { title: string; detail: string; href: string }[];
-}
-interface Me {
-  displayName: string;
-}
+type Dashboard = { p: ProgressReport; videos: VideoItem[]; stories: StoryItem[]; me: Me };
 
 const SUBTITLES: Record<TargetLang, string[]> = {
   es: ["A little Spanish goes a long way.", "Poco a poco se va lejos.", "Every word you learn opens a door.", "Today is a great day to learn."],
@@ -46,33 +29,22 @@ function greeting(h: number, lang: TargetLang, name?: string) {
   return `¡${g}${name ? `, ${name}` : ""}!`;
 }
 const minutes = (ms: number | null | undefined) => Math.max(1, Math.round((ms ?? 60000) / 60000));
-const readMinutes = (s: ContentItem) => Math.max(1, Math.round((s.body.chapters ?? []).flatMap((c) => c.paragraphs).reduce((n, p) => n + p.es.split(/\s+/).length, 0) / 90));
+const readMinutes = (s: StoryItem) => Math.max(1, Math.round((s.body.chapters ?? []).flatMap((c) => c.paragraphs).reduce((n, p) => n + p.es.split(/\s+/).length, 0) / 90));
 
 export default function Dashboard() {
-  const [data, setData] = useState<{ p: ProgressData; videos: ContentItem[]; stories: ContentItem[]; me: Me } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, reload } = useApiQuery("dashboard", async (): Promise<Dashboard> => {
+    const [p, v, s, me] = await Promise.all([
+      api(`/api/progress?tz=${new Date().getTimezoneOffset()}`, ProgressReport),
+      api("/api/content?kind=video", VideoList),
+      api("/api/content?kind=story", StoryList),
+      api("/api/me", Me),
+    ]);
+    return { p, videos: v.items.filter((i) => i.media.some((m) => m.kind === "video")), stories: s.items, me };
+  });
   const [now] = useState(() => new Date());
   const t = useT();
   const locale = useLocale();
   const lang = useTarget();
-
-  const load = useCallback(async () => {
-    try {
-      const [p, v, s, me] = await Promise.all([
-        api<ProgressData>(`/api/progress?tz=${new Date().getTimezoneOffset()}`),
-        api<{ items: ContentItem[] }>("/api/content?kind=video"),
-        api<{ items: ContentItem[] }>("/api/content?kind=story"),
-        api<Me>("/api/me"),
-      ]);
-      setData({ p, videos: v.items.filter((i) => i.media.some((m) => m.kind === "video")), stories: s.items, me });
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch dashboard data on mount
-    load();
-  }, [load]);
 
   const weekday = now.toLocaleDateString(locale === "ja" ? "ja-JP" : "en-US", { weekday: "long" }).toUpperCase();
   const firstName = data?.me.displayName?.split(" ")[0];
@@ -97,7 +69,7 @@ export default function Dashboard() {
         )}
       </header>
 
-      {error && <ErrorBox message={error} onRetry={load} />}
+      {error && <ErrorBox message={error} onRetry={reload} />}
       {!data && !error && (
         <div className="grid h-72 place-items-center">
           <Spinner label={t("Preparing your immersion…")} />
@@ -108,7 +80,7 @@ export default function Dashboard() {
   );
 }
 
-function Content({ p, videos, stories, t }: { p: ProgressData; videos: ContentItem[]; stories: ContentItem[]; t: T }) {
+function Content({ p, videos, stories, t }: Omit<Dashboard, "me"> & { t: T }) {
   const lang = useTarget();
   const inProgress = stories.find((s) => s.progress && !s.progress.completed && s.progress.position > 0);
   const topVideo = videos[0];
@@ -170,7 +142,7 @@ function Content({ p, videos, stories, t }: { p: ProgressData; videos: ContentIt
               meta={`${t("Short video")} · ${t("{n} min", { n: minutes(topVideo.media.find((m) => m.kind === "video")?.duration_ms) })}`}
               art="from-[#ffd6c9] via-[#ffc8d8] to-[#f3c9ff]"
               play
-              emoji={(topVideo.body.scenes?.[0] as { emoji?: string } | undefined)?.emoji ?? "🎬"}
+              emoji={topVideo.body.scenes[0]?.emoji ?? "🎬"}
             />
           )}
           {topStory && (

@@ -1,7 +1,9 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { api } from "@/lib/client/api";
+import { api, apiSend } from "@/lib/client/api";
+import { useApiQuery } from "@/lib/client/useApiQuery";
+import { Me } from "@/lib/client/schemas";
 import { supabaseBrowser } from "@/lib/supabase/browser";
 import { Button, Card, Chip, ErrorBox, Spinner } from "@/components/ui";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -10,6 +12,7 @@ import { useLocale, useT, writeLocaleCookie } from "@/lib/i18n/client";
 import { LOCALES, LOCALE_LABEL, type Locale } from "@/lib/i18n/core";
 import { TARGET_INFO, allowedTargets, toTarget, type TargetLang } from "@/lib/lang";
 import { useReadingMode, type ReadingPref } from "@/lib/lang/client";
+import { errorMessage } from "@/lib/errors";
 
 const READING_MODES: { id: ReadingPref; label: string; example: string }[] = [
   { id: "auto", label: "Auto", example: "" },
@@ -18,12 +21,6 @@ const READING_MODES: { id: ReadingPref; label: string; example: string }[] = [
   { id: "off", label: "Off", example: "猫" },
 ];
 
-interface Me {
-  email: string;
-  displayName: string;
-  aiMode: "openai" | "offline";
-  prefs: { level: string; interests: string[]; daily_goal_minutes: number; native_language?: string; target_language?: string; levels?: Record<string, string> | null };
-}
 const INTERESTS = ["comedy", "mystery", "sci-fi", "travel", "everyday", "romance", "food", "adventure"];
 
 export default function Settings() {
@@ -31,7 +28,6 @@ export default function Settings() {
   const t = useT();
   const current = useLocale();
   const [native, setNative] = useState<Locale>(current);
-  const [me, setMe] = useState<Me | null>(null);
   const [interests, setInterests] = useState<string[]>([]);
   const [goal, setGoal] = useState(10);
   const [level, setLevel] = useState("A1");
@@ -42,26 +38,25 @@ export default function Settings() {
   const [confirm, setConfirm] = useState("");
   const [deleting, setDeleting] = useState(false);
 
-  useEffect(() => {
-    api<Me>("/api/me").then((m) => {
-      setMe(m);
+  const { data: me, error: loadError } = useApiQuery("/api/me", () => api("/api/me", Me), {
+    onData: (m) => {
       setInterests(m.prefs.interests);
       setGoal(m.prefs.daily_goal_minutes);
       setLevel(m.prefs.level);
       setTarget(toTarget(m.prefs.target_language));
-    }, (e) => setError(e.message));
-  }, []);
+    },
+  });
 
   async function save() {
     setError(null);
     try {
-      await api("/api/onboarding", { method: "POST", json: { level, interests, dailyGoalMinutes: goal, nativeLanguage: native, targetLanguage: target } });
+      await apiSend("/api/onboarding", { method: "POST", json: { level, interests, dailyGoalMinutes: goal, nativeLanguage: native, targetLanguage: target } });
       if (native !== current) writeLocaleCookie(native);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
       router.refresh();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorMessage(e));
     }
   }
 
@@ -75,13 +70,13 @@ export default function Settings() {
   async function deleteAccount() {
     setDeleting(true);
     try {
-      await api("/api/account", { method: "DELETE" });
+      await apiSend("/api/account", { method: "DELETE" });
       await supabaseBrowser().auth.signOut();
       await clearPersonalCache();
       router.replace("/");
       router.refresh();
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorMessage(e));
       setDeleting(false);
     }
   }
@@ -96,7 +91,7 @@ export default function Settings() {
   }
   const targets = allowedTargets(native);
 
-  if (!me) return <div className="grid h-64 place-items-center">{error ? <ErrorBox message={error} /> : <Spinner />}</div>;
+  if (!me) return <div className="grid h-64 place-items-center">{loadError ? <ErrorBox message={loadError} /> : <Spinner />}</div>;
 
   return (
     <div className="mx-auto max-w-xl space-y-4 px-4 py-6">
